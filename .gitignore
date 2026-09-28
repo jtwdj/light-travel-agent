@@ -8,3 +8,4 @@ __pycache__/
 .env
 data/*.db
 .streamlit/secrets.toml
+work/
