@@ -30,14 +30,15 @@ def calculate_budget(
         ),
     }
     categories = {name: float(amount) for name, amount in category_amounts.items()}
-    # BudgetBreakdown exposes floats, so total from exported values preserves its public contract.
-    total_cny = sum(categories.values())
-    remaining_cny = budget_cny - total_cny
+    total_amount = _round_cny(sum(category_amounts.values(), Decimal()))
+    remaining_amount = _round_cny(_as_decimal(budget_cny) - total_amount)
+    total_cny = float(total_amount)
+    remaining_cny = float(remaining_amount)
     return BudgetBreakdown(
         categories=categories,
         total_cny=total_cny,
         remaining_cny=remaining_cny,
-        over_budget=remaining_cny < 0,
+        over_budget=remaining_amount < 0,
     )
 
 

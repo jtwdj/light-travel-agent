@@ -1,6 +1,10 @@
+from decimal import Decimal
+
 import pytest
 
 from light_travel.tools.budget import calculate_budget
+
+CNY_CENT = Decimal("0.01")
 
 
 def test_budget_aggregates_each_category_deterministically(sample_itinerary, complete_request):
@@ -12,7 +16,7 @@ def test_budget_aggregates_each_category_deterministically(sample_itinerary, com
         "meals": 720.0,
         "local_transport": 6.0,
     }
-    assert budget.total_cny == sum(budget.categories.values())
+    assert budget.total_cny == float(Decimal(str(sum(budget.categories.values()))).quantize(CNY_CENT))
     assert budget.remaining_cny == complete_request.budget_cny - budget.total_cny
     assert budget.over_budget is False
 
@@ -70,7 +74,9 @@ def test_budget_total_matches_fractional_category_sum(sample_itinerary, complete
         "meals": 0.1,
         "local_transport": 0.0,
     }
-    assert budget.total_cny == sum(budget.categories.values())
+    assert budget.total_cny == float(Decimal(str(sum(budget.categories.values()))).quantize(CNY_CENT))
+    assert budget.total_cny == 0.3
+    assert budget.remaining_cny == 0.7
 
 
 def test_budget_uses_configured_transit_fare(sample_itinerary, complete_request):
