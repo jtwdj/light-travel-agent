@@ -835,9 +835,7 @@ Expected: FAIL because `streamlit_app.py` is missing.
 
 - [ ] **Step 3: Build the stable split layout**
 
-Use `st.set_page_config(page_title="轻行智旅", layout="wide")`, a 1:2 column ratio, fixed summary metrics, tabs for two candidates, expandable sources, and disabled generate controls until required fields are present. Keep button labels as explicit commands: “生成行程”“锁定此安排”“替换此活动”“接受调整”“再给一个方案”.
-
-Add an “清除已记住偏好” command that deletes the `demo` profile after confirmation and immediately resets the visible preference summary.
+Use `st.set_page_config(page_title="轻行智旅", layout="wide")`, a 1:2 column ratio, fixed summary metrics, tabs for two candidates, expandable sources, and disabled generate controls until required fields are present. Keep button labels as explicit commands: “生成行程”“锁定此安排”“雨天局部重排”“再给一个方案”. Keep pace and interests as direct form inputs; do not add complex preference memory, preference clearing, or arbitrary activity replacement.
 
 - [ ] **Step 4: Add visible Agent progress and error states**
 

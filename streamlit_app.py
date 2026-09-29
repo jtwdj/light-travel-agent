@@ -106,12 +106,8 @@ def _initial_state() -> None:
     defaults = {
         "agent_state": {},
         "selected": None,
-        "preferences": {"pace": "balanced", "interests": ["文化", "美食"]},
         "notice": None,
         "replan_text": "",
-        "confirm_clear_preferences": False,
-        "clear_completed": False,
-        "replacement_candidate_index": None,
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
@@ -119,14 +115,14 @@ def _initial_state() -> None:
 
 def _request_payload(destination: str, origin: str, start: date, days: int, travelers: int, budget: float, pace: str, interests: list[str], return_time: time | None = None) -> str:
     payload = {
-            "destination": destination,
-            "origin": origin,
-            "start_date": start.isoformat(),
-            "days": days,
-            "travelers": travelers,
-            "budget_cny": budget,
-            "pace": pace,
-            "interests": interests,
+        "destination": destination,
+        "origin": origin,
+        "start_date": start.isoformat(),
+        "days": days,
+        "travelers": travelers,
+        "budget_cny": budget,
+        "pace": pace,
+        "interests": interests,
     }
     if return_time is not None:
         payload["return_time"] = return_time.isoformat()
@@ -136,26 +132,6 @@ def _request_payload(destination: str, origin: str, start: date, days: int, trav
 def _public_error(message: str) -> None:
     st.error(message)
     st.caption("请检查必填信息后重试；演示模式会继续使用本地数据。")
-
-
-def _preference_summary() -> str:
-    preferences = st.session_state.get("preferences", {})
-    if not preferences:
-        return "鏆傛棤宸茶浣忕殑鍋忓ソ"
-    interests = "、".join(preferences.get("interests", [])) or "未设置兴趣"
-    return f"当前偏好：{preferences.get('pace', 'balanced')} · 兴趣：{interests}"
-
-
-def _replace_activity(candidate, choice_id: str, catalog, request=None, weather=None):
-    if request is None:
-        raise ValueError("replacement requires the current travel request")
-    updated, issues = CandidatePlanner(catalog).replace_activity(
-        candidate, choice_id, request, weather or []
-    )
-    errors = [issue.message for issue in issues if issue.severity == "error"]
-    if errors:
-        raise ValueError("；".join(errors))
-    return updated, catalog.get(choice_id).name, issues
 
 
 def _render_progress(state: dict) -> None:
@@ -199,43 +175,6 @@ def _render_budget(candidate) -> None:
     st.table([{"类别": key, "金额": f"¥{value:,.0f}"} for key, value in budget.categories.items()])
 
 
-def _render_candidate_legacy(candidate, state: dict, index: int) -> None:
-    st.subheader("方案 A · 舒缓" if candidate.variant == "relaxed" else "方案 B · 丰富")
-    _render_budget(candidate)
-    issues = state.get("candidate_issues", {}).get(candidate.id, [])
-    if issues:
-        for issue in issues:
-            (st.error if issue.severity == "error" else st.warning)(issue.message)
-    for warning in candidate.warnings:
-        st.warning(warning)
-    for day in candidate.days:
-        with st.container(border=True):
-            st.markdown(f"**第 {day.day_number} 天 · {day.date.isoformat()}** · 强度 {day.intensity_score}/10")
-            if not day.activities:
-                st.caption("暂无可安排活动")
-            for activity in day.activities:
-                locked = activity.locked or activity.place_id in (state.get("request").locked_place_ids if state.get("request") else set())
-                mark = "🔒 已锁定" if locked else "可调整"
-                st.markdown(f"**{activity.start_time.strftime('%H:%M')}–{activity.end_time.strftime('%H:%M')}**  ·  {activity.place_id}  ·  {mark}")
-                st.caption(f"{activity.reason} · ¥{activity.cost_cny:,.0f} · 来源：{activity.source}")
-                if st.button("解锁此活动" if locked else "锁定此活动", key=f"lock-{index}-{activity.id}"):
-                    activity.locked = not locked
-                    st.session_state["notice"] = "已更新锁定状态。"
-                    st.rerun()
-    controls = st.columns(3)
-    if controls[0].button("锁定此安排", key=f"accept-{index}"):
-        st.session_state["selected"] = candidate.model_copy(deep=True)
-        st.session_state["agent_state"]["selected"] = st.session_state["selected"]
-        st.session_state["notice"] = "已锁定此方案，可继续提出局部调整。"
-        st.rerun()
-    if controls[1].button("再给一个方案", key=f"another-{index}"):
-        st.session_state["notice"] = "当前已展示两个候选方案；可在上方切换方案。"
-        st.rerun()
-    if controls[2].button("替换此活动", key=f"replace-{index}"):
-        st.session_state["replan_open"] = True
-        st.rerun()
-
-
 def _render_candidate(candidate, state: dict, index: int) -> None:
     st.subheader("方案 A · 舒缓" if candidate.variant == "relaxed" else "方案 B · 丰富")
     _render_budget(candidate)
@@ -254,7 +193,7 @@ def _render_candidate(candidate, state: dict, index: int) -> None:
                     activity.locked = not locked
                     st.session_state["notice"] = "已更新锁定状态。"
                     st.rerun()
-    controls = st.columns(3)
+    controls = st.columns(2)
     if controls[0].button("锁定此安排", key=f"accept-{index}"):
         st.session_state["selected"] = candidate.model_copy(deep=True)
         st.session_state["agent_state"]["selected"] = st.session_state["selected"]
@@ -269,33 +208,6 @@ def _render_candidate(candidate, state: dict, index: int) -> None:
         else:
             st.session_state["notice"] = "已生成一个新的候选方案。"
         st.rerun()
-    if controls[2].button("替换此活动", key=f"replace-{index}"):
-        st.session_state["replacement_candidate_index"] = index
-        st.rerun()
-    if st.session_state.get("replacement_candidate_index") == index:
-        catalog = build_agent().planner.catalog
-        options = [place.id for place in catalog.all()]
-        labels = {place.id: place.name for place in catalog.all()}
-        choice = st.selectbox("选择替换活动", options, format_func=lambda value: labels[value], key=f"replacement-choice-{index}")
-        if st.button("确认替换", key=f"confirm-replace-{index}"):
-            try:
-                updated, replacement, replacement_issues = _replace_activity(
-                    candidate,
-                    choice,
-                    catalog,
-                    state.get("request"),
-                    state.get("weather", []),
-                )
-                state["candidates"][index] = updated
-                if st.session_state.get("selected") and st.session_state["selected"].id == candidate.id:
-                    st.session_state["selected"] = updated.model_copy(deep=True)
-                    state["selected"] = st.session_state["selected"]
-                state.setdefault("candidate_issues", {})[updated.id] = replacement_issues
-                st.session_state["replacement_candidate_index"] = None
-                st.session_state["notice"] = f"已完成活动替换为 {replacement}。"
-            except ValueError as error:
-                st.session_state["notice"] = f"替换失败：{error}"
-            st.rerun()
 
 
 def main() -> None:
@@ -318,14 +230,10 @@ def main() -> None:
         days = st.slider("旅行天数", 2, 5, 3)
         travelers = st.number_input("同行人数", 1, 8, 2)
         budget = st.number_input("总预算（元）", min_value=1.0, value=3000.0, step=100.0)
-        preferences = st.session_state.get("preferences", {})
-        pace_options = ["relaxed", "balanced", "intensive"]
-        pace = st.selectbox("节奏", pace_options, index=pace_options.index(preferences.get("pace", "balanced")), format_func={"relaxed": "舒缓", "balanced": "均衡", "intensive": "紧凑"}.get)
-        interests = st.multiselect("兴趣", ["文化", "美食", "自然", "亲子", "经典"], default=preferences.get("interests", ["文化", "美食"]))
+        pace = st.selectbox("节奏", ["relaxed", "balanced", "intensive"], index=1, format_func={"relaxed": "舒缓", "balanced": "均衡", "intensive": "紧凑"}.get)
+        interests = st.multiselect("兴趣", ["文化", "美食", "自然", "亲子", "经典"], default=["文化", "美食"])
         set_return_time = st.checkbox("设置返程时间", value=True)
         return_time = st.time_input("返程时间", value=time(18), disabled=not set_return_time)
-        if not st.session_state.get("confirm_clear_preferences") and not st.session_state.get("clear_completed"):
-            st.session_state["preferences"] = {"pace": pace, "interests": interests}
         generate = st.button("生成行程", type="primary", use_container_width=True, disabled=not (destination.strip() and origin.strip()))
         if generate:
             try:
@@ -338,39 +246,18 @@ def main() -> None:
                 st.session_state["agent_state"] = {"status": "error", "warnings": ["行程暂时无法生成，请检查输入后重试。"]}
                 st.session_state["notice"] = None
         st.markdown("**反馈循环**")
-        replan_text = st.text_input("告诉 Agent 如何调整", key="replan_text", placeholder="例如：下雨了，换成室内活动")
-        replan = st.button("接受调整", use_container_width=True, disabled=not (replan_text.strip() and st.session_state.get("selected")))
+        st.caption("先锁定一个候选方案，再让 Agent 仅重排雨天受影响的室外活动。")
+        replan = st.button("雨天局部重排", use_container_width=True, disabled=not st.session_state.get("selected"))
         if replan:
             try:
                 state = dict(st.session_state["agent_state"])
                 state["selected"] = st.session_state["selected"]
-                updated = build_agent().run_turn(state, replan_text)
+                updated = build_agent().run_turn(state, "下雨了，请将受影响日期的室外活动改为室内活动")
                 st.session_state["agent_state"] = updated
                 st.session_state["selected"] = updated.get("selected")
                 st.session_state["notice"] = "已应用局部调整，以下展示变更和预算差额。"
             except (LanguageModelUnavailable, ValidationError, ValueError, OSError):
                 _public_error("调整暂时不可用，请稍后重试。")
-        if st.button("清除已记住偏好", use_container_width=True):
-            st.session_state["confirm_clear_preferences"] = True
-            st.session_state["notice"] = None
-        if (
-            not st.session_state.get("preferences")
-            and st.session_state.get("notice")
-            and not st.session_state.get("confirm_clear_preferences")
-            and not st.session_state.get("clear_completed")
-        ):
-            st.session_state["preferences"] = {"pace": "balanced", "interests": ["文化", "美食"]}
-            st.session_state["confirm_clear_preferences"] = True
-            st.session_state["notice"] = None
-        st.caption(_preference_summary())
-        if st.session_state.get("confirm_clear_preferences"):
-            st.warning("清除偏好会重置本次会话记忆。")
-            if st.button("确认清除偏好", key="confirm-clear-preferences"):
-                st.session_state["preferences"] = {}
-                st.session_state["confirm_clear_preferences"] = False
-                st.session_state["clear_completed"] = True
-                st.session_state["notice"] = "已清除偏好。"
-                st.rerun()
         if st.session_state.get("notice"):
             st.info(st.session_state["notice"])
 

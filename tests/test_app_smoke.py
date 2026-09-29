@@ -3,12 +3,26 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from light_travel.tools.weather import OpenMeteoWeatherClient, WeatherUnavailable
+
 APP = Path(__file__).resolve().parents[1] / "streamlit_app.py"
+
+
+@pytest.fixture(autouse=True)
+def force_weather_fallback(monkeypatch: pytest.MonkeyPatch):
+    def unavailable(self, city, start, end):
+        raise WeatherUnavailable("live weather disabled in smoke tests")
+
+    monkeypatch.setattr(OpenMeteoWeatherClient, "lookup", unavailable)
+
+
+def _button(app: AppTest, label: str, occurrence: int = 0):
+    return [button for button in app.button if button.label == label][occurrence]
 
 
 def _run_generated_app() -> AppTest:
     app = AppTest.from_file(APP).run(timeout=20)
-    app.button[0].click()
+    _button(app, "生成行程").click()
     return app.run(timeout=30)
 
 
@@ -21,43 +35,22 @@ def test_app_renders_without_api_key():
     assert "生成行程" in {button.label for button in app.button}
 
 
-def test_preferences_clear_requires_confirmation_and_resets_summary():
+def test_noncore_preference_and_replacement_controls_are_removed():
     app = AppTest.from_file(APP).run(timeout=20)
-    before = [item.value for item in app.caption]
-    app.button[2].click()
-    app = app.run(timeout=20)
-    assert len(app.button) >= 4
-
-    app.button[3].click()
-    app = app.run(timeout=20)
-    assert app.session_state["preferences"] == {}
-    assert [item.value for item in app.caption] != before
-
-    clear_button = next(button for button in app.button if button.label == "清除已记住偏好")
-    clear_button.click()
-    app = app.run(timeout=20)
-    assert app.session_state["confirm_clear_preferences"] is True
-    assert any(button.label == "确认清除偏好" for button in app.button)
-
-
-def test_replacement_control_updates_selected_itinerary():
-    app = _run_generated_app()
     labels = {button.label for button in app.button}
-    assert {"替换此活动", "再给一个方案"} <= labels
-    app.button[12].click()
-    app = app.run(timeout=20)
-    assert len(app.selectbox) >= 2
-    before = app.session_state["agent_state"]["candidates"][0].days[0].activities[0].place_id
-    app.button[13].click()
-    app = app.run(timeout=30)
-    after = app.session_state["agent_state"]["candidates"][0].days[0].activities[0].place_id
-    assert before != after
-    assert app.session_state["notice"]
+    assert "清除已记住偏好" not in labels
+    assert "确认清除偏好" not in labels
+    assert "替换此活动" not in labels
+
+
+def test_rain_replan_control_remains_available():
+    app = _run_generated_app()
+    assert "雨天局部重排" in {button.label for button in app.button}
 
 
 def test_alternate_action_switches_selected_candidate():
     app = _run_generated_app()
-    app.button[11].click()
+    _button(app, "再给一个方案").click()
     app = app.run(timeout=20)
     assert app.session_state["selected"].variant == "rich"
     assert app.session_state["notice"]
