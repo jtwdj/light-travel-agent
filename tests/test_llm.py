@@ -1,7 +1,6 @@
 from datetime import date
 
 import pytest
-from pydantic import ValidationError
 
 from light_travel.llm import DeepSeekLanguageModel, LanguageModelUnavailable
 from light_travel.models import ReplanRequest, TravelRequest
@@ -106,9 +105,8 @@ def test_clarification_returns_none_when_every_required_field_is_present():
     assert DeepSeekLanguageModel(chat=FakeChatModel([])).clarifying_question(request) is None
 
 
-def test_parse_request_retries_once_with_schema_correction_message():
-    invalid = ValueError("not valid structured output")
-    chat = FakeChatModel([invalid, TravelRequest.model_construct(days=3)])
+def test_parse_request_retries_invalid_structured_output_exactly_once():
+    chat = FakeChatModel([{"days": 1}, TravelRequest.model_construct(days=3)])
 
     parsed = DeepSeekLanguageModel(chat=chat).parse_request("\u53bb\u6210\u90fd3\u5929")
 
@@ -117,13 +115,31 @@ def test_parse_request_retries_once_with_schema_correction_message():
     assert "schema correction" in chat.messages[1][-1]["content"]
 
 
-def test_parse_request_raises_named_error_after_one_retry():
-    chat = FakeChatModel([ValueError("invalid"), ValueError("still invalid")])
+def test_parse_request_raises_named_error_after_one_invalid_output_retry():
+    chat = FakeChatModel([{"days": 1}, {"days": 1}])
 
     with pytest.raises(LanguageModelUnavailable):
         DeepSeekLanguageModel(chat=chat).parse_request("\u53bb\u6210\u90fd3\u5929")
 
     assert len(chat.messages) == 2
+
+
+def test_parse_request_does_not_retry_provider_invoke_error():
+    chat = FakeChatModel([ConnectionError("provider unavailable")])
+
+    with pytest.raises(LanguageModelUnavailable):
+        DeepSeekLanguageModel(chat=chat).parse_request("\u53bb\u6210\u90fd3\u5929")
+
+    assert len(chat.messages) == 1
+
+
+def test_parse_request_translates_structured_output_setup_failure():
+    class FailingSetupChat:
+        def with_structured_output(self, schema, *, method):
+            raise RuntimeError("structured output unavailable")
+
+    with pytest.raises(LanguageModelUnavailable):
+        DeepSeekLanguageModel(chat=FailingSetupChat()).parse_request("\u53bb\u6210\u90fd3\u5929")
 
 
 def test_explain_candidates_returns_chat_content(sample_itinerary):
@@ -159,10 +175,9 @@ def test_parse_replan_request_uses_structured_output(sample_itinerary):
 
 
 def test_invalid_replan_output_is_retried_once(sample_itinerary):
-    invalid = ValidationError.from_exception_data(
-        "ReplanRequest", [{"type": "missing", "loc": ("reason",), "input": {}}]
+    chat = FakeChatModel(
+        [{"affected_days": [1]}, ReplanRequest(reason="\u4e0b\u96e8", affected_days=[1])]
     )
-    chat = FakeChatModel([invalid, ReplanRequest(reason="\u4e0b\u96e8", affected_days=[1])])
 
     parsed = DeepSeekLanguageModel(chat=chat).parse_replan_request("\u4e0b\u96e8", sample_itinerary)
 

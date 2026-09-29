@@ -6,7 +6,7 @@ import json
 from typing import Any, Protocol, TypeVar
 
 from langchain_openai import ChatOpenAI
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from light_travel.config import Settings
 from light_travel.models import Itinerary, ReplanRequest, TravelRequest
@@ -137,7 +137,10 @@ class DeepSeekLanguageModel:
         )
 
     def _invoke_structured(self, schema: type[ModelT], messages: list[dict[str, str]]) -> ModelT:
-        structured_chat = self._chat.with_structured_output(schema, method="json_mode")
+        try:
+            structured_chat = self._chat.with_structured_output(schema, method="json_mode")
+        except Exception as error:
+            raise LanguageModelUnavailable("Structured language-model output is unavailable") from error
         for attempt in range(2):
             attempt_messages = messages
             if attempt == 1:
@@ -147,8 +150,11 @@ class DeepSeekLanguageModel:
                 ]
             try:
                 response = structured_chat.invoke(attempt_messages)
-                return schema.model_validate(response)
             except Exception as error:
+                raise LanguageModelUnavailable("Structured language-model output is unavailable") from error
+            try:
+                return schema.model_validate(response)
+            except (TypeError, ValueError, ValidationError) as error:
                 if attempt == 1:
                     raise LanguageModelUnavailable(
                         "Structured language-model output is unavailable"
