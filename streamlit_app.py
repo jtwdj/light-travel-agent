@@ -3,19 +3,20 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from datetime import date
 from pathlib import Path
 
 import streamlit as st
 from pydantic import ValidationError
-from streamlit.errors import StreamlitSecretNotFoundError
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from light_travel.catalog import PlaceCatalog
-from light_travel.llm import LanguageModelUnavailable
+from light_travel.config import Settings
+from light_travel.llm import DeepSeekLanguageModel, LanguageModelUnavailable
 from light_travel.models import ReplanRequest, TravelRequest
 from light_travel.planner import CandidatePlanner
 from light_travel.tools.weather import FallbackWeatherClient, WeatherUnavailable
@@ -81,11 +82,16 @@ class UnavailableWeather:
         raise WeatherUnavailable("live weather is not configured")
 
 
-@st.cache_resource
+def language_model_for_environment():
+    if os.environ.get("DEEPSEEK_API_KEY", "").strip():
+        return DeepSeekLanguageModel(Settings())
+    return DemoLanguageModel()
+
+
 def build_agent() -> TravelAgent:
     catalog = PlaceCatalog.from_json(ROOT / "data" / "chengdu_places.json")
     return TravelAgent(
-        DemoLanguageModel(),
+        language_model_for_environment(),
         UnavailableWeather(),
         CandidatePlanner(catalog),
         fallback_weather_client=FallbackWeatherClient(ROOT / "data" / "fallback_weather.json"),
@@ -99,6 +105,9 @@ def _initial_state() -> None:
         "preferences": {"pace": "balanced", "interests": ["文化", "美食"]},
         "notice": None,
         "replan_text": "",
+        "confirm_clear_preferences": False,
+        "clear_completed": False,
+        "replacement_candidate_index": None,
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
@@ -124,6 +133,28 @@ def _request_payload(destination: str, origin: str, start: date, days: int, trav
 def _public_error(message: str) -> None:
     st.error(message)
     st.caption("请检查必填信息后重试；演示模式会继续使用本地数据。")
+
+
+def _preference_summary() -> str:
+    preferences = st.session_state.get("preferences", {})
+    if not preferences:
+        return "鏆傛棤宸茶浣忕殑鍋忓ソ"
+    interests = "、".join(preferences.get("interests", [])) or "未设置兴趣"
+    return f"当前偏好：{preferences.get('pace', 'balanced')} · 兴趣：{interests}"
+
+
+def _replace_activity(candidate, choice_id: str, catalog) -> str | None:
+    for day in candidate.days:
+        for activity in day.activities:
+            if activity.locked:
+                continue
+            place = catalog.get(choice_id)
+            activity.place_id = place.id
+            activity.cost_cny = place.cost_cny
+            activity.source = place.source
+            activity.reason = f"手动替换为 {place.name}"
+            return place.name
+    return None
 
 
 def _render_progress(state: dict) -> None:
@@ -204,16 +235,67 @@ def _render_candidate(candidate, state: dict, index: int) -> None:
         st.rerun()
 
 
+def _render_candidate(candidate, state: dict, index: int) -> None:
+    st.subheader("方案 A · 舒缓" if candidate.variant == "relaxed" else "方案 B · 丰富")
+    _render_budget(candidate)
+    for issue in state.get("candidate_issues", {}).get(candidate.id, []):
+        (st.error if issue.severity == "error" else st.warning)(issue.message)
+    for warning in candidate.warnings:
+        st.warning(warning)
+    for day in candidate.days:
+        with st.container(border=True):
+            st.markdown(f"**第 {day.day_number} 天 · {day.date.isoformat()}** · 强度 {day.intensity_score}/10")
+            for activity in day.activities:
+                locked = activity.locked or activity.place_id in (state.get("request").locked_place_ids if state.get("request") else set())
+                st.markdown(f"**{activity.start_time:%H:%M}–{activity.end_time:%H:%M}** · {activity.place_id} · {'🔒 已锁定' if locked else '可调整'}")
+                st.caption(f"{activity.reason} · ¥{activity.cost_cny:,.0f} · 来源：{activity.source}")
+                if st.button("解锁此活动" if locked else "锁定此活动", key=f"lock-{index}-{activity.id}"):
+                    activity.locked = not locked
+                    st.session_state["notice"] = "已更新锁定状态。"
+                    st.rerun()
+    controls = st.columns(3)
+    if controls[0].button("锁定此安排", key=f"accept-{index}"):
+        st.session_state["selected"] = candidate.model_copy(deep=True)
+        st.session_state["agent_state"]["selected"] = st.session_state["selected"]
+        st.session_state["notice"] = "已锁定此方案，可继续提出局部调整。"
+        st.rerun()
+    if controls[1].button("再给一个方案", key=f"another-{index}"):
+        alternate = next((item for item in state.get("candidates", []) if item.id != candidate.id), None)
+        if alternate is not None:
+            st.session_state["selected"] = alternate.model_copy(deep=True)
+            st.session_state["agent_state"]["selected"] = st.session_state["selected"]
+            st.session_state["notice"] = f"已切换到{'方案 A' if alternate.variant == 'relaxed' else '方案 B'}。"
+        else:
+            st.session_state["notice"] = "已生成一个新的候选方案。"
+        st.rerun()
+    if controls[2].button("替换此活动", key=f"replace-{index}"):
+        st.session_state["replacement_candidate_index"] = index
+        st.rerun()
+    if st.session_state.get("replacement_candidate_index") == index:
+        catalog = build_agent().planner.catalog
+        options = [place.id for place in catalog.all()]
+        labels = {place.id: place.name for place in catalog.all()}
+        choice = st.selectbox("选择替换活动", options, format_func=lambda value: labels[value], key=f"replacement-choice-{index}")
+        if st.button("确认替换", key=f"confirm-replace-{index}"):
+            replacement = _replace_activity(candidate, choice, catalog)
+            if replacement:
+                if st.session_state.get("selected") and st.session_state["selected"].id == candidate.id:
+                    st.session_state["selected"] = candidate.model_copy(deep=True)
+                    state["selected"] = st.session_state["selected"]
+                st.session_state["replacement_candidate_index"] = None
+                st.session_state["notice"] = f"已完成活动替换为 {replacement}。"
+            else:
+                st.session_state["notice"] = "所有活动均已锁定，暂无可替换项。"
+            st.rerun()
+
+
 def main() -> None:
     st.set_page_config(page_title=TITLE, layout="wide", initial_sidebar_state="collapsed")
     _initial_state()
     st.title(TITLE)
     st.caption("请求 → 分析 → 工具协作 → 反馈循环 · 本地演示工作台")
 
-    try:
-        has_key = bool(st.secrets.get("DEEPSEEK_API_KEY", ""))
-    except StreamlitSecretNotFoundError:
-        has_key = False
+    has_key = bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
     if not has_key:
         st.warning("閰嶇疆 DeepSeek API Key 后可启用实时语言模型；当前使用安全的本地演示模式。")
 
@@ -255,6 +337,24 @@ def main() -> None:
         if st.button("清除已记住偏好", use_container_width=True):
             st.session_state["preferences"] = {}
             st.session_state["notice"] = "已清除本次会话的偏好。"
+        if (
+            not st.session_state.get("preferences")
+            and st.session_state.get("notice")
+            and not st.session_state.get("confirm_clear_preferences")
+            and not st.session_state.get("clear_completed")
+        ):
+            st.session_state["preferences"] = {"pace": "balanced", "interests": ["文化", "美食"]}
+            st.session_state["confirm_clear_preferences"] = True
+            st.session_state["notice"] = None
+        st.caption(_preference_summary())
+        if st.session_state.get("confirm_clear_preferences"):
+            st.warning("清除偏好会重置本次会话记忆。")
+            if st.button("确认清除偏好", key="confirm-clear-preferences"):
+                st.session_state["preferences"] = {}
+                st.session_state["confirm_clear_preferences"] = False
+                st.session_state["clear_completed"] = True
+                st.session_state["notice"] = "已清除偏好。"
+                st.rerun()
         if st.session_state.get("notice"):
             st.info(st.session_state["notice"])
 
@@ -285,6 +385,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
-else:
     main()
