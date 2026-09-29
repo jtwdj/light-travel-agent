@@ -22,7 +22,9 @@ from light_travel.tools.validation import validate_plan
 from light_travel.tools.weather import FallbackWeatherClient, WeatherUnavailable
 
 MAX_REVISIONS = 2
-_COLLABORATOR_ERRORS = (AttributeError, KeyError, TypeError, ValueError, RuntimeError)
+# External collaborators can raise library-specific exceptions; keep this broad
+# only inside the small call sites below and never expose exception text publicly.
+_COLLABORATOR_ERRORS = Exception
 
 
 class ToolEvent(TypedDict):
