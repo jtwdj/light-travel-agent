@@ -5,7 +5,7 @@ from datetime import date, time, timedelta
 import pytest
 
 from light_travel.llm import DeepSeekLanguageModel, LanguageModelUnavailable
-from light_travel.models import TravelRequest, WeatherDay
+from light_travel.models import ReplanRequest, TravelRequest, WeatherDay
 from light_travel.planner import CandidatePlanner
 from light_travel.tools.budget import calculate_budget
 from light_travel.tools.weather import WeatherUnavailable
@@ -531,3 +531,20 @@ def test_successful_second_revision_is_presented_instead_of_rejected(
     assert state["status"] == "ready"
     assert state["issues"] == []
     assert all(c.warnings.count("revision completed") == 2 for c in state["candidates"])
+
+
+def test_selected_itinerary_uses_local_replanning_path(agent, language, complete_text):
+    state = agent.run_turn({}, complete_text)
+    selected = state["candidates"][0]
+
+    def parse_replan_request(text, itinerary):
+        assert text == "rain"
+        assert itinerary == selected
+        return ReplanRequest(reason="rain", affected_days=[1], require_indoor=True)
+
+    language.parse_replan_request = parse_replan_request
+    state["selected"] = selected
+    updated = agent.run_turn(state, "rain")
+    assert updated["status"] == "ready"
+    assert updated["selected"].diff is not None
+    assert any(event["tool"] == "replan_affected_scope" for event in updated["tool_events"])

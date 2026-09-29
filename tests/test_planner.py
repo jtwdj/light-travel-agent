@@ -4,7 +4,15 @@ from itertools import pairwise
 import pytest
 
 from light_travel.catalog import PlaceCatalog
-from light_travel.models import Activity, DayPlan, Itinerary, Place, PlanIssue, WeatherDay
+from light_travel.models import (
+    Activity,
+    DayPlan,
+    Itinerary,
+    Place,
+    PlanIssue,
+    ReplanRequest,
+    WeatherDay,
+)
 from light_travel.planner import CandidatePlanner
 from light_travel.tools.routes import estimate_route
 from light_travel.tools.validation import validate_plan
@@ -352,6 +360,51 @@ def test_revision_warns_for_issues_without_existing_targets(complete_request):
     )
     assert revised.days == original.days
     assert any("missing" in warning for warning in revised.warnings)
+
+
+def test_local_replan_preserves_locked_activity_and_reports_diff(complete_request):
+    catalog = PlaceCatalog(
+        [place("panda", indoor=False), place("museum"), place("new-indoor", tags=["culture"])]
+    )
+    selected = Itinerary(
+        id="selected",
+        variant="relaxed",
+        days=[
+            DayPlan(
+                day_number=1,
+                date=complete_request.start_date,
+                activities=[],
+                intensity_score=0,
+            ),
+            DayPlan(
+                day_number=2,
+                date=complete_request.start_date + timedelta(days=1),
+                activities=[],
+                intensity_score=0,
+            ),
+            DayPlan(
+                day_number=3,
+                date=complete_request.start_date + timedelta(days=2),
+                activities=[
+                    activity("panda", locked=True),
+                    activity("museum", 11, 12),
+                ],
+                intensity_score=2,
+            ),
+        ],
+    )
+    weather = forecast(complete_request, 90)
+    updated = CandidatePlanner(catalog).replan_affected_scope(
+        selected,
+        ReplanRequest(reason="rain", affected_days=[3], require_indoor=True),
+        complete_request,
+        weather,
+    )
+    assert updated.activity_by_id("panda") == selected.activity_by_id("panda")
+    assert updated.diff is not None
+    assert updated.diff.changed_days == [3]
+    assert updated.diff.removed_activity_ids == ["museum"]
+    assert updated.diff.added_activity_ids
 
 
 def test_revision_updates_routes_only_within_affected_unlocked_group(complete_request):

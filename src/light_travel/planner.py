@@ -8,12 +8,15 @@ from light_travel.models import (
     Activity,
     DayPlan,
     Itinerary,
+    ItineraryDiff,
     Place,
     PlanIssue,
+    ReplanRequest,
     RouteEstimate,
     TravelRequest,
     WeatherDay,
 )
+from light_travel.tools.budget import calculate_budget
 from light_travel.tools.routes import estimate_route
 from light_travel.tools.validation import (
     ACTIVITY_LIMITS,
@@ -232,6 +235,117 @@ class CandidatePlanner:
             revised.budget = None
             revised.diff = None
         return revised
+
+    def replan_affected_scope(
+        self,
+        selected: Itinerary,
+        change: ReplanRequest,
+        request: TravelRequest,
+        weather: list[WeatherDay],
+    ) -> Itinerary:
+        """Revise only requested days while retaining protected activities exactly."""
+        original = selected.model_copy(deep=True)
+        scoped_request = request.model_copy(deep=True)
+        locked_activity_ids = set(change.locked_activity_ids)
+        locked_activity_ids.update(
+            activity.id
+            for day in original.days
+            for activity in day.activities
+            if activity.locked
+        )
+        scoped_request.locked_place_ids.update(
+            activity.place_id
+            for day in original.days
+            for activity in day.activities
+            if activity.id in locked_activity_ids
+        )
+
+        code = self._replan_issue_code(change)
+        issues = []
+        affected = set(change.affected_days)
+        for day in original.days:
+            if day.day_number not in affected:
+                continue
+            targets = [
+                activity.place_id
+                for activity in day.activities
+                if activity.id not in locked_activity_ids
+                and not self._protected(activity, scoped_request)
+            ]
+            if targets:
+                issues.append(
+                    PlanIssue(
+                        code=code,
+                        severity="error" if code == "over_budget" else "warning",
+                        message=change.reason,
+                        day_number=day.day_number,
+                        place_ids=targets,
+                    )
+                )
+        revised = self.revise(original, issues, scoped_request)
+        revised.budget = calculate_budget(revised, request)
+        original_budget = original.budget or calculate_budget(original, request)
+        revised.diff = self._replan_diff(original, revised, original_budget.total_cny)
+        validation = self._validate_replanned(revised, request, weather)
+        for issue in validation:
+            warning = f"Day {issue.day_number}: {issue.message}" if issue.day_number else issue.message
+            if warning not in revised.warnings:
+                revised.warnings.append(warning)
+        return revised
+
+    @staticmethod
+    def _replan_issue_code(change: ReplanRequest) -> str:
+        reason = change.reason.casefold()
+        if change.budget_delta_cny or "budget" in reason or "cost" in reason:
+            return "over_budget"
+        return "weather_conflict"
+
+    def _validate_replanned(
+        self, itinerary: Itinerary, request: TravelRequest, weather: list[WeatherDay]
+    ) -> list[PlanIssue]:
+        from light_travel.tools.validation import validate_plan
+
+        return validate_plan(
+            itinerary,
+            request,
+            {place.id: place for place in self.catalog.all()},
+            weather,
+        )
+
+    @staticmethod
+    def _replan_diff(
+        before: Itinerary, after: Itinerary, previous_budget_total: float
+    ) -> ItineraryDiff:
+        before_by_id = {
+            activity.id: (day.day_number, activity)
+            for day in before.days
+            for activity in day.activities
+        }
+        after_by_id = {
+            activity.id: (day.day_number, activity)
+            for day in after.days
+            for activity in day.activities
+        }
+        added = [activity_id for activity_id in after_by_id if activity_id not in before_by_id]
+        removed = [activity_id for activity_id in before_by_id if activity_id not in after_by_id]
+        moved = [
+            activity_id
+            for activity_id in before_by_id.keys() & after_by_id.keys()
+            if before_by_id[activity_id][0] != after_by_id[activity_id][0]
+        ]
+        changed_days = [
+            day.day_number
+            for day, updated in zip(before.days, after.days, strict=True)
+            if day != updated
+        ]
+        revised_total = after.budget.total_cny if after.budget else previous_budget_total
+        return ItineraryDiff(
+            added_activity_ids=added,
+            removed_activity_ids=removed,
+            moved_activity_ids=sorted(moved),
+            changed_days=changed_days,
+            budget_delta_cny=round(revised_total - previous_budget_total, 2),
+        )
 
     def _replacement(self, day, index, original, codes, used, request, variant):
         previous = day.activities[index - 1] if index else None

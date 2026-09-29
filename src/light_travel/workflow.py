@@ -1,5 +1,6 @@
 """Public, bounded LangGraph orchestration of travel planning tools."""
 
+import json
 from collections.abc import Callable
 from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
@@ -166,7 +167,67 @@ class TravelAgent:
             deepcopy({k: v for k, v in state.items() if k in TravelState.__annotations__})
         )
         snapshot["user_text"] = user_text
+        if snapshot.get("selected") is not None and not self._looks_like_fresh_request(user_text) and callable(
+            getattr(self.language_model, "parse_replan_request", None)
+        ):
+            return self._run_replan_turn(snapshot)
         return self.graph.invoke(snapshot, config={"recursion_limit": 32})
+
+    @staticmethod
+    def _looks_like_fresh_request(user_text: str) -> bool:
+        try:
+            payload = json.loads(user_text)
+        except (TypeError, ValueError):
+            return False
+        return isinstance(payload, dict) and bool(
+            set(payload) & {"destination", "start_date", "days", "travelers", "budget_cny"}
+        )
+
+    def _run_replan_turn(self, state: TravelState) -> TravelState:
+        selected = state["selected"]
+        try:
+            change = self.language_model.parse_replan_request(state["user_text"], selected)
+        except LanguageModelUnavailable:
+            return {
+                **state,
+                "status": "error",
+                "issues": [],
+                "warnings": _unique([*state.get("warnings", []), "行程调整请求暂不可用，请重试。"]),
+            }
+        events = [*state.get("tool_events", []), _event("parse_replan")]
+        try:
+            replanned = self._observed_planner(events).replan_affected_scope(
+                selected,
+                change,
+                state["request"],
+                state.get("weather", []),
+            )
+        except _COLLABORATOR_ERRORS:
+            return {
+                **state,
+                "status": "error",
+                "tool_events": [*events, _event("replan_affected_scope", "error")],
+                "warnings": _unique([*state.get("warnings", []), "行程调整暂不可用，请重试。"]),
+            }
+        events.append(_event("replan_affected_scope"))
+        events.append(_event("calculate_budget"))
+        events.append(_event("validate_plan"))
+        candidates = [
+            replanned if candidate.id == selected.id else candidate
+            for candidate in state.get("candidates", [])
+        ]
+        return {
+            **state,
+            "selected": replanned,
+            "candidates": candidates,
+            "issues": [],
+            "candidate_issues": {replanned.id: []},
+            "revision_count": 0,
+            "tool_events": events,
+            "status": "ready",
+            "warnings": _unique([*state.get("warnings", []), *replanned.warnings]),
+            "explanation": state.get("explanation", ""),
+        }
 
     def parse_request(self, state: TravelState) -> TravelState:
         try:
