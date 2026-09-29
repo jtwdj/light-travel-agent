@@ -44,3 +44,40 @@ def test_budget_uses_supplied_daily_rates(sample_itinerary, complete_request):
 
     assert budget.categories["lodging"] == 200.0
     assert budget.categories["meals"] == 300.0
+
+
+def test_budget_total_matches_fractional_category_sum(sample_itinerary, complete_request):
+    fractional_itinerary = sample_itinerary.model_copy(deep=True)
+    for day in fractional_itinerary.days:
+        for activity in day.activities:
+            activity.cost_cny = 0.0
+            activity.route_from_previous = None
+    fractional_itinerary.days[0].activities[0].cost_cny = 0.1
+    fractional_request = complete_request.model_copy(
+        update={"days": 2, "travelers": 1, "budget_cny": 1.0}
+    )
+
+    budget = calculate_budget(
+        fractional_itinerary,
+        fractional_request,
+        lodging_per_night=0.1,
+        meal_per_person_day=0.05,
+    )
+
+    assert budget.categories == {
+        "tickets": 0.1,
+        "lodging": 0.1,
+        "meals": 0.1,
+        "local_transport": 0.0,
+    }
+    assert budget.total_cny == sum(budget.categories.values())
+
+
+def test_budget_uses_configured_transit_fare(sample_itinerary, complete_request):
+    budget = calculate_budget(
+        sample_itinerary,
+        complete_request,
+        transit_fare_per_person=5.5,
+    )
+
+    assert budget.categories["local_transport"] == 11.0
