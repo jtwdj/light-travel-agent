@@ -1,7 +1,7 @@
 """Public, bounded LangGraph orchestration of travel planning tools."""
 
 from collections.abc import Callable
-from copy import copy, deepcopy
+from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal, Protocol, TypedDict
 
@@ -22,11 +22,12 @@ from light_travel.tools.validation import validate_plan
 from light_travel.tools.weather import FallbackWeatherClient, WeatherUnavailable
 
 MAX_REVISIONS = 2
+_COLLABORATOR_ERRORS = (AttributeError, KeyError, TypeError, ValueError, RuntimeError)
 
 
 class ToolEvent(TypedDict):
     tool: str
-    status: Literal["success", "unavailable"]
+    status: Literal["success", "unavailable", "error"]
     timestamp: str
 
 
@@ -71,7 +72,9 @@ def _timestamp() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _event(tool: str, status: Literal["success", "unavailable"] = "success") -> ToolEvent:
+def _event(
+    tool: str, status: Literal["success", "unavailable", "error"] = "success"
+) -> ToolEvent:
     return {"tool": tool, "status": status, "timestamp": _timestamp()}
 
 
@@ -148,10 +151,10 @@ class TravelAgent:
         graph.add_conditional_edges("parse_request", self._after_parse)
         graph.add_edge("clarify_requirements", END)
         graph.add_edge("gather_facts", "build_candidates")
-        graph.add_edge("build_candidates", "calculate_costs")
-        graph.add_edge("calculate_costs", "review_plan")
+        graph.add_conditional_edges("build_candidates", self._after_build)
+        graph.add_conditional_edges("calculate_costs", self._after_costs)
         graph.add_conditional_edges("review_plan", self._after_review)
-        graph.add_edge("revise_plan", "calculate_costs")
+        graph.add_conditional_edges("revise_plan", self._after_revision)
         graph.add_edge("present_plan", END)
         graph.add_edge("needs_user_choice", END)
         self.graph = graph.compile()
@@ -171,6 +174,9 @@ class TravelAgent:
             question = self.language_model.clarifying_question(request)
         except LanguageModelUnavailable:
             return {
+                "request": state.get("request"),
+                "clarifying_question": None,
+                "explanation": "",
                 "status": "error",
                 "tool_events": [],
                 "warnings": _unique([*state.get("warnings", []), "需求解析暂不可用，请重试。"]),
@@ -214,6 +220,7 @@ class TravelAgent:
             except (WeatherUnavailable, OSError, ValueError, TypeError):
                 weather = []
                 events.append(_event("weather_fallback", "unavailable"))
+                sources.append(_source("weather_fallback", "unavailable", fallback=True))
                 warnings.append("实时天气不可用，演示天气也不可用；请在出发前另行确认天气。")
             else:
                 events.append(_event("weather_fallback"))
@@ -255,32 +262,91 @@ class TravelAgent:
             "sources": sources,
         }
 
-    def _observed_planner(self, events: list[ToolEvent]) -> CandidatePlanner:
-        # A per-node copy avoids changing an injected planner or sharing event lists
-        # between concurrent graph runs. The route tool itself is preserved.
-        planner = copy(self.planner)
-        route_tool = planner.route_tool
+    def _observed_planner(self, events: list[ToolEvent]):
+        """Create a dynamic subclass proxy, isolating mutable planner attributes.
+
+        Methods execute with the proxy as ``self`` so inherited and overridden
+        planner methods retain their normal dispatch and ``super()`` behavior.
+        Attribute reads delegate to the injected planner; writes stay on the proxy.
+        """
+        delegate = self.planner
+        def get_attribute(proxy, name):
+            if name == "_delegate":
+                raise AttributeError(name)
+            return getattr(proxy._delegate, name)
+
+        proxy_type = type(
+            f"{type(delegate).__name__}WorkflowProxy",
+            (type(delegate),),
+            {"__getattr__": get_attribute},
+        )
+        planner = object.__new__(proxy_type)
+        planner._delegate = delegate
+
+        route_tool = delegate.route_tool
+        bound_owner = getattr(route_tool, "__self__", None)
+        route_function = getattr(route_tool, "__func__", None)
 
         def observed_route(origin, destination):
-            result = route_tool(origin, destination)
+            try:
+                if bound_owner is delegate and route_function is not None:
+                    result = route_function(planner, origin, destination)
+                else:
+                    result = route_tool(origin, destination)
+            except _COLLABORATOR_ERRORS as error:
+                events.append(_event("estimate_route", "error"))
+                raise RuntimeError("route tool unavailable") from error
             events.append(_event("estimate_route"))
             return result
 
         planner.route_tool = observed_route
         return planner
 
+    @staticmethod
+    def _after_build(state: TravelState) -> Literal["calculate_costs", "__end__"]:
+        return END if state.get("status") == "error" else "calculate_costs"
+
+    @staticmethod
+    def _after_costs(state: TravelState) -> Literal["review_plan", "__end__"]:
+        return END if state.get("status") == "error" else "review_plan"
+
+    @staticmethod
+    def _after_revision(state: TravelState) -> Literal["calculate_costs", "__end__"]:
+        return END if state.get("status") == "error" else "calculate_costs"
+
     def build_candidates(self, state: TravelState) -> TravelState:
         events = []
-        candidates = self._observed_planner(events).build_candidates(
-            state["request"], state["weather"]
-        )
+        try:
+            candidates = self._observed_planner(events).build_candidates(
+                state["request"], state["weather"]
+            )
+        except _COLLABORATOR_ERRORS:
+            return {
+                "status": "error",
+                "candidates": state.get("candidates", []),
+                "tool_events": [*state["tool_events"], *events, _event("build_candidates", "error")],
+                "warnings": _unique([*state["warnings"], "候选方案暂不可用，请重试。"]),
+            }
         return {"candidates": candidates, "tool_events": [*state["tool_events"], *events]}
 
     def calculate_costs(self, state: TravelState) -> TravelState:
         candidates, events = [], []
         for candidate in state["candidates"]:
             priced = candidate.model_copy(deep=True)
-            priced.budget = self.budget_tool(priced, state["request"])
+            try:
+                priced.budget = self.budget_tool(priced, state["request"])
+            except _COLLABORATOR_ERRORS:
+                candidates.append(priced)
+                return {
+                    "status": "error",
+                    "candidates": candidates + state["candidates"][len(candidates) :],
+                    "tool_events": [
+                        *state["tool_events"],
+                        *events,
+                        _event("calculate_budget", "error"),
+                    ],
+                    "warnings": _unique([*state["warnings"], "预算计算暂不可用，请重试。"]),
+                }
             candidates.append(priced)
             events.append(_event("calculate_budget"))
         return {"candidates": candidates, "tool_events": [*state["tool_events"], *events]}
@@ -288,9 +354,22 @@ class TravelAgent:
     def review_plan(self, state: TravelState) -> TravelState:
         by_candidate, events = {}, []
         for candidate in state["candidates"]:
-            by_candidate[candidate.id] = self.validation_tool(
-                candidate, state["request"], state["places"], state["weather"]
-            )
+            try:
+                by_candidate[candidate.id] = self.validation_tool(
+                    candidate, state["request"], state["places"], state["weather"]
+                )
+            except _COLLABORATOR_ERRORS:
+                return {
+                    "status": "error",
+                    "issues": [issue for group in by_candidate.values() for issue in group],
+                    "candidate_issues": by_candidate,
+                    "tool_events": [
+                        *state["tool_events"],
+                        *events,
+                        _event("validate_plan", "error"),
+                    ],
+                    "warnings": _unique([*state["warnings"], "冲突检查暂不可用，请重试。"]),
+                }
             events.append(_event("validate_plan"))
         issues = [issue for group in by_candidate.values() for issue in group]
         return {
@@ -302,7 +381,9 @@ class TravelAgent:
     @staticmethod
     def _after_review(
         state: TravelState,
-    ) -> Literal["present_plan", "revise_plan", "needs_user_choice"]:
+    ) -> Literal["present_plan", "revise_plan", "needs_user_choice", "__end__"]:
+        if state.get("status") == "error":
+            return END
         if not state["issues"]:
             return "present_plan"
         return "revise_plan" if state["revision_count"] < MAX_REVISIONS else "needs_user_choice"
@@ -313,7 +394,20 @@ class TravelAgent:
         for candidate in state["candidates"]:
             issues = state["candidate_issues"][candidate.id]
             if issues:
-                candidate = planner.revise(candidate, issues, state["request"])
+                try:
+                    candidate = planner.revise(candidate, issues, state["request"])
+                except _COLLABORATOR_ERRORS:
+                    return {
+                        "status": "error",
+                        "candidates": candidates + state["candidates"][len(candidates) :],
+                        "revision_count": state["revision_count"] + 1,
+                        "tool_events": [
+                            *state["tool_events"],
+                            *events,
+                            _event("revise_plan", "error"),
+                        ],
+                        "warnings": _unique([*state["warnings"], "方案修正暂不可用，请重试。"]),
+                    }
                 events.append(_event("revise_plan"))
             candidates.append(candidate)
         return {

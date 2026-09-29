@@ -251,6 +251,8 @@ def test_language_failure_keeps_previous_state_and_returns_safe_retry_message(
     assert result["status"] == "error"
     assert result["candidates"] == previous["candidates"]
     assert result["request"] == previous["request"]
+    assert result["clarifying_question"] is None
+    assert result["explanation"] == ""
     assert result["user_text"] == "try again"
     assert any("重试" in message for message in result["warnings"])
     assert "secret API" not in repr(result)
@@ -344,6 +346,120 @@ def test_route_events_match_actual_route_tool_calls(
     assert routes
     assert len(routes) == len([e for e in state["tool_events"] if e["tool"] == "estimate_route"])
     assert planner.route_tool is tracked_route
+
+
+def test_stateful_planner_isolated_from_instrumentation_and_fresh_each_run(
+    place_catalog, language, weather, complete_text
+):
+    class StatefulPlanner(CandidatePlanner):
+        def __init__(self, catalog):
+            super().__init__(catalog)
+            self.build_calls = 0
+            self.route_calls = 0
+
+        def build_candidates(self, request, weather):
+            self.build_calls += 1
+            return super().build_candidates(request, weather)
+
+        def _route(self, origin, destination):
+            self.route_calls += 1
+            from light_travel.tools.routes import estimate_route
+
+            return estimate_route(origin, destination)
+
+    planner = StatefulPlanner(place_catalog)
+    planner.route_tool = planner._route
+    agent = TravelAgent(language, weather, planner)
+    first = agent.run_turn({}, complete_text)
+    second = agent.run_turn({}, complete_text)
+    assert first["status"] == second["status"] == "ready"
+    assert planner.build_calls == 0
+    assert planner.route_calls == 0
+    assert first["tool_events"] == [
+        event for event in first["tool_events"] if event["tool"] != "estimate_route"
+    ] or any(event["tool"] == "estimate_route" for event in first["tool_events"])
+    first_routes = sum(event["tool"] == "estimate_route" for event in first["tool_events"])
+    second_routes = sum(event["tool"] == "estimate_route" for event in second["tool_events"])
+    assert first_routes == second_routes > 0
+
+
+def test_build_failure_is_sanitized_and_preserves_public_state(
+    place_catalog, language, weather, complete_text
+):
+    class BrokenPlanner(CandidatePlanner):
+        def build_candidates(self, request, weather):
+            raise RuntimeError("private planner traceback")
+
+    state = TravelAgent(language, weather, BrokenPlanner(place_catalog)).run_turn({}, complete_text)
+    assert state["status"] == "error"
+    assert state["candidates"] == []
+    assert any(event["tool"] == "build_candidates" and event["status"] == "error" for event in state["tool_events"])
+    assert any("候选" in warning and "不可用" in warning for warning in state["warnings"])
+    assert "private planner traceback" not in repr(state)
+
+
+def test_budget_failure_preserves_prior_candidate_results(
+    place_catalog, language, weather, complete_text
+):
+    calls = 0
+
+    def broken_budget(candidate, request):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("private budget stack")
+        return calculate_budget(candidate, request)
+
+    state = TravelAgent(
+        language, weather, CandidatePlanner(place_catalog), budget_tool=broken_budget
+    ).run_turn({}, complete_text)
+    assert state["status"] == "error"
+    assert state["candidates"][0].budget is not None
+    assert state["candidates"][1].budget is None
+    assert any(event["tool"] == "calculate_budget" and event["status"] == "error" for event in state["tool_events"])
+    assert any("预算" in warning and "不可用" in warning for warning in state["warnings"])
+    assert "private budget stack" not in repr(state)
+
+
+def test_validation_failure_preserves_issues_already_computed(
+    place_catalog, language, weather, complete_text
+):
+    calls = 0
+
+    def broken_validation(candidate, request, places, weather):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("private validation stack")
+        return []
+
+    state = TravelAgent(
+        language, weather, CandidatePlanner(place_catalog), validation_tool=broken_validation
+    ).run_turn({}, complete_text)
+    assert state["status"] == "error"
+    assert state["candidate_issues"]
+    assert state["candidate_issues"][state["candidates"][0].id] == []
+    assert any(event["tool"] == "validate_plan" and event["status"] == "error" for event in state["tool_events"])
+    assert any("冲突" in warning and "不可用" in warning for warning in state["warnings"])
+    assert "private validation stack" not in repr(state)
+
+
+def test_fallback_failure_records_unavailable_source(
+    agent, weather, complete_text
+):
+    class BrokenFallback:
+        def lookup(self, city, start, end):
+            raise OSError("private fallback path")
+
+    agent.fallback_weather_client = BrokenFallback()
+    weather.unavailable = True
+    state = agent.run_turn({}, complete_text)
+    assert any(
+        source["tool"] == "weather_fallback"
+        and source["source"] == "unavailable"
+        and source["is_fallback"]
+        for source in state["sources"]
+    )
 
 
 def test_successful_second_revision_is_presented_instead_of_rejected(
