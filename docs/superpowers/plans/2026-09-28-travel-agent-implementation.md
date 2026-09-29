@@ -58,7 +58,6 @@
 │   ├── test_weather.py
 │   ├── test_llm.py
 │   ├── test_planner.py
-│   ├── test_memory.py
 │   ├── test_workflow.py
 │   └── test_app_smoke.py
 └── docs/
@@ -766,15 +765,9 @@ git commit -m "feat: orchestrate bounded travel agent workflow"
 **Interfaces:**
 - Produces: session-only preference state and `CandidatePlanner.replan_affected_scope(selected: Itinerary, change: ReplanRequest, request: TravelRequest, weather: list[WeatherDay]) -> Itinerary`.
 
-- [ ] **Step 1: Write failing persistence and lock tests**
+- [ ] **Step 1: Write failing session-replan and lock tests**
 
 ```python
-def test_preferences_round_trip(tmp_path, complete_request):
-    store = MemoryStore(tmp_path / "memory.db")
-    store.save_preferences("demo", complete_request)
-    assert store.load_preferences("demo") == complete_request
-
-
 def test_replan_preserves_locked_activity(
     planner, selected_itinerary, rain_change, complete_request, rainy_weather
 ):
@@ -786,9 +779,9 @@ def test_replan_preserves_locked_activity(
     assert updated.diff.changed_days == [3]
 ```
 
-- [ ] **Step 2: Verify failures**
+- [ ] **Step 2: Verify the session-replan tests fail**
 
-Run: `python -m pytest tests/test_memory.py tests/test_planner.py -v`
+Run: `python -m pytest tests/test_planner.py tests/test_workflow.py -v`
 
 Expected: FAIL because memory and local replanning are missing.
 
@@ -818,7 +811,7 @@ git commit -m "feat: add session-only scoped replanning"
 - Create: `tests/test_app_smoke.py`
 
 **Interfaces:**
-- Consumes: `TravelAgent`, `MemoryStore`, models.
+- Consumes: `TravelAgent`, Streamlit session state, and models.
 - Produces: runnable UI at `streamlit run streamlit_app.py`.
 
 - [ ] **Step 1: Write a failing smoke test**
