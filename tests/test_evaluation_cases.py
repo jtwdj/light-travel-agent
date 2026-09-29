@@ -36,7 +36,11 @@ class DemoLanguageModel:
 
     @staticmethod
     def parse_replan_request(text, selected):
-        affected_days = [day.day_number for day in selected.days]
+        affected_days = (
+            [1]
+            if "day 1" in text.casefold() or "第1天" in text
+            else [day.day_number for day in selected.days]
+        )
         return ReplanRequest(
             reason=text,
             affected_days=affected_days,
@@ -108,8 +112,15 @@ def test_fixture_evaluation_reaches_ninety_percent(agent):
         behavior_match = True
         if behavior.get("type") == "rain_replan":
             selected = state["candidates"][0].model_copy(deep=True)
+
+            def signature(day):
+                return [
+                    (activity.id, activity.place_id, activity.start_time, activity.end_time)
+                    for activity in day.activities
+                ]
+
             before = {
-                day.day_number: [activity.place_id for activity in day.activities]
+                day.day_number: signature(day)
                 for day in selected.days
             }
             state = {
@@ -122,13 +133,20 @@ def test_fixture_evaluation_reaches_ninety_percent(agent):
             }
             replanned = agent.run_turn(state, behavior["text"])
             affected_days = set(behavior["affected_days"])
+            after = {
+                day.day_number: signature(day)
+                for day in replanned["selected"].days
+            }
+            changed_days = {
+                day_number for day_number in before if before[day_number] != after[day_number]
+            }
             behavior_match = (
                 replanned["status"] == "ready"
-                and any(
-                    before[day.day_number]
-                    != [activity.place_id for activity in day.activities]
-                    for day in replanned["selected"].days
-                    if day.day_number in affected_days
+                and changed_days == affected_days
+                and all(
+                    before[day_number] == after[day_number]
+                    for day_number in before
+                    if day_number not in affected_days
                 )
                 and any(
                     state["places"][activity.place_id].indoor
