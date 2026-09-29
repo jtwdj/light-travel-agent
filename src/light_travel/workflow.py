@@ -74,9 +74,7 @@ def _timestamp() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _event(
-    tool: str, status: Literal["success", "unavailable", "error"] = "success"
-) -> ToolEvent:
+def _event(tool: str, status: Literal["success", "unavailable", "error"] = "success") -> ToolEvent:
     return {"tool": tool, "status": status, "timestamp": _timestamp()}
 
 
@@ -152,7 +150,7 @@ class TravelAgent:
         graph.add_edge(START, "parse_request")
         graph.add_conditional_edges("parse_request", self._after_parse)
         graph.add_edge("clarify_requirements", END)
-        graph.add_edge("gather_facts", "build_candidates")
+        graph.add_conditional_edges("gather_facts", self._after_gather)
         graph.add_conditional_edges("build_candidates", self._after_build)
         graph.add_conditional_edges("calculate_costs", self._after_costs)
         graph.add_conditional_edges("review_plan", self._after_review)
@@ -245,7 +243,17 @@ class TravelAgent:
         ]
         if missing:
             warnings.append(f"以下日期缺少天气数据，无法核验雨天风险：{', '.join(missing)}。")
-        places = self.planner.catalog.search(set(), None, "high", set())
+        try:
+            places = self.planner.catalog.search(set(), None, "high", set())
+        except _COLLABORATOR_ERRORS:
+            return {
+                "status": "error",
+                "weather": weather,
+                "places": {},
+                "tool_events": [*state["tool_events"], *events, _event("search_places", "error")],
+                "warnings": _unique([*state["warnings"], *warnings, "地点资料暂不可用，请重试。"]),
+                "sources": sources,
+            }
         events.append(_event("search_places"))
         sources.extend(
             _source("search_places", name) for name in sorted({p.source for p in places})
@@ -264,37 +272,23 @@ class TravelAgent:
             "sources": sources,
         }
 
+    @staticmethod
+    def _after_gather(state: TravelState) -> Literal["build_candidates", "__end__"]:
+        return END if state.get("status") == "error" else "build_candidates"
+
     def _observed_planner(self, events: list[ToolEvent]):
-        """Create a dynamic subclass proxy, isolating mutable planner attributes.
+        """Deep-clone mutable planner/tool state before adding route observation.
 
-        Methods execute with the proxy as ``self`` so inherited and overridden
-        planner methods retain their normal dispatch and ``super()`` behavior.
-        Attribute reads delegate to the injected planner; writes stay on the proxy.
+        This requires injected planners and bound route-tool owners to support
+        ``deepcopy``. Free functions remain the same callable; route functions
+        should therefore be pure or close only over immutable configuration.
         """
-        delegate = self.planner
-        def get_attribute(proxy, name):
-            if name == "_delegate":
-                raise AttributeError(name)
-            return getattr(proxy._delegate, name)
-
-        proxy_type = type(
-            f"{type(delegate).__name__}WorkflowProxy",
-            (type(delegate),),
-            {"__getattr__": get_attribute},
-        )
-        planner = object.__new__(proxy_type)
-        planner._delegate = delegate
-
-        route_tool = delegate.route_tool
-        bound_owner = getattr(route_tool, "__self__", None)
-        route_function = getattr(route_tool, "__func__", None)
+        planner = deepcopy(self.planner)
+        route_tool = planner.route_tool
 
         def observed_route(origin, destination):
             try:
-                if bound_owner is delegate and route_function is not None:
-                    result = route_function(planner, origin, destination)
-                else:
-                    result = route_tool(origin, destination)
+                result = route_tool(origin, destination)
             except _COLLABORATOR_ERRORS as error:
                 events.append(_event("estimate_route", "error"))
                 raise RuntimeError("route tool unavailable") from error
@@ -326,7 +320,11 @@ class TravelAgent:
             return {
                 "status": "error",
                 "candidates": state.get("candidates", []),
-                "tool_events": [*state["tool_events"], *events, _event("build_candidates", "error")],
+                "tool_events": [
+                    *state["tool_events"],
+                    *events,
+                    _event("build_candidates", "error"),
+                ],
                 "warnings": _unique([*state["warnings"], "候选方案暂不可用，请重试。"]),
             }
         return {"candidates": candidates, "tool_events": [*state["tool_events"], *events]}

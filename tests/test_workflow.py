@@ -354,15 +354,14 @@ def test_stateful_planner_isolated_from_instrumentation_and_fresh_each_run(
     class StatefulPlanner(CandidatePlanner):
         def __init__(self, catalog):
             super().__init__(catalog)
-            self.build_calls = 0
-            self.route_calls = 0
+            self.history = []
 
         def build_candidates(self, request, weather):
-            self.build_calls += 1
+            self.history.append("build")
             return super().build_candidates(request, weather)
 
         def _route(self, origin, destination):
-            self.route_calls += 1
+            self.history.append("route")
             from light_travel.tools.routes import estimate_route
 
             return estimate_route(origin, destination)
@@ -373,14 +372,54 @@ def test_stateful_planner_isolated_from_instrumentation_and_fresh_each_run(
     first = agent.run_turn({}, complete_text)
     second = agent.run_turn({}, complete_text)
     assert first["status"] == second["status"] == "ready"
-    assert planner.build_calls == 0
-    assert planner.route_calls == 0
-    assert first["tool_events"] == [
-        event for event in first["tool_events"] if event["tool"] != "estimate_route"
-    ] or any(event["tool"] == "estimate_route" for event in first["tool_events"])
+    assert planner.history == []
     first_routes = sum(event["tool"] == "estimate_route" for event in first["tool_events"])
     second_routes = sum(event["tool"] == "estimate_route" for event in second["tool_events"])
     assert first_routes == second_routes > 0
+
+
+def test_gather_catalog_failure_is_sanitized_and_preserves_weather(
+    place_catalog, language, weather, complete_text
+):
+    class BrokenCatalog:
+        def search(self, *args):
+            raise RuntimeError("private catalog traceback")
+
+    planner = CandidatePlanner(place_catalog)
+    planner.catalog = BrokenCatalog()
+    state = TravelAgent(language, weather, planner).run_turn({}, complete_text)
+    assert state["status"] == "error"
+    assert state["weather"]
+    assert state["candidates"] == []
+    assert any(
+        event["tool"] == "search_places" and event["status"] == "error"
+        for event in state["tool_events"]
+    )
+    assert any("地点" in warning and "不可用" in warning for warning in state["warnings"])
+    assert "private catalog traceback" not in repr(state)
+
+
+def test_bound_external_route_tool_owner_is_cloned_per_turn(
+    place_catalog, language, weather, complete_text
+):
+    from light_travel.tools.routes import estimate_route
+
+    class RouteRecorder:
+        def __init__(self):
+            self.calls = []
+
+        def estimate(self, origin, destination):
+            self.calls.append((origin.id, destination.id))
+            return estimate_route(origin, destination)
+
+    recorder = RouteRecorder()
+    planner = CandidatePlanner(place_catalog, route_tool=recorder.estimate)
+    agent = TravelAgent(language, weather, planner)
+    first = agent.run_turn({}, complete_text)
+    second = agent.run_turn({}, complete_text)
+    assert recorder.calls == []
+    for result in (first, second):
+        assert sum(event["tool"] == "estimate_route" for event in result["tool_events"]) > 0
 
 
 def test_build_failure_is_sanitized_and_preserves_public_state(
@@ -393,7 +432,10 @@ def test_build_failure_is_sanitized_and_preserves_public_state(
     state = TravelAgent(language, weather, BrokenPlanner(place_catalog)).run_turn({}, complete_text)
     assert state["status"] == "error"
     assert state["candidates"] == []
-    assert any(event["tool"] == "build_candidates" and event["status"] == "error" for event in state["tool_events"])
+    assert any(
+        event["tool"] == "build_candidates" and event["status"] == "error"
+        for event in state["tool_events"]
+    )
     assert any("候选" in warning and "不可用" in warning for warning in state["warnings"])
     assert "private planner traceback" not in repr(state)
 
@@ -416,7 +458,10 @@ def test_budget_failure_preserves_prior_candidate_results(
     assert state["status"] == "error"
     assert state["candidates"][0].budget is not None
     assert state["candidates"][1].budget is None
-    assert any(event["tool"] == "calculate_budget" and event["status"] == "error" for event in state["tool_events"])
+    assert any(
+        event["tool"] == "calculate_budget" and event["status"] == "error"
+        for event in state["tool_events"]
+    )
     assert any("预算" in warning and "不可用" in warning for warning in state["warnings"])
     assert "private budget stack" not in repr(state)
 
@@ -439,14 +484,15 @@ def test_validation_failure_preserves_issues_already_computed(
     assert state["status"] == "error"
     assert state["candidate_issues"]
     assert state["candidate_issues"][state["candidates"][0].id] == []
-    assert any(event["tool"] == "validate_plan" and event["status"] == "error" for event in state["tool_events"])
+    assert any(
+        event["tool"] == "validate_plan" and event["status"] == "error"
+        for event in state["tool_events"]
+    )
     assert any("冲突" in warning and "不可用" in warning for warning in state["warnings"])
     assert "private validation stack" not in repr(state)
 
 
-def test_fallback_failure_records_unavailable_source(
-    agent, weather, complete_text
-):
+def test_fallback_failure_records_unavailable_source(agent, weather, complete_text):
     class BrokenFallback:
         def lookup(self, city, start, end):
             raise OSError("private fallback path")
