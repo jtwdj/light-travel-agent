@@ -1,0 +1,142 @@
+[
+  {
+    "name": "complete_request",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 10000, "return_time": "18:00"},
+    "expected_fields": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 10000.0, "return_time": "18:00"},
+    "expected_status": "ready",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "missing_travelers",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "budget_cny": 10000, "return_time": "18:00"},
+    "expected_fields": {"days": 3, "budget_cny": 10000.0},
+    "expected_status": "awaiting_user",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "missing_budget",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "return_time": "18:00"},
+    "expected_fields": {"travelers": 2, "days": 3},
+    "expected_status": "awaiting_user",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "missing_start_date",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "days": 3, "travelers": 2, "budget_cny": 10000, "return_time": "18:00"},
+    "expected_fields": {"travelers": 2, "days": 3},
+    "expected_status": "awaiting_user",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "missing_origin",
+    "input": {"destination": "Chengdu", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 10000, "return_time": "18:00"},
+    "expected_fields": {"destination": "Chengdu", "days": 3},
+    "expected_status": "awaiting_user",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "missing_return_time",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 10000},
+    "expected_fields": {"origin": "Shanghai", "days": 3},
+    "expected_status": "awaiting_user",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "missing_days",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "travelers": 2, "budget_cny": 10000, "return_time": "18:00"},
+    "expected_fields": {"travelers": 2, "budget_cny": 10000.0},
+    "expected_status": "awaiting_user",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "senior_companion",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 10000, "return_time": "18:00", "companions": ["senior"]},
+    "expected_fields": {"companions": ["senior"], "days": 3},
+    "expected_status": "ready",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "dietary_preference",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 10000, "return_time": "18:00", "dietary_preferences": ["vegetarian"]},
+    "expected_fields": {"dietary_preferences": ["vegetarian"], "travelers": 2},
+    "expected_status": "ready",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "rain_ready_for_replan",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 10000, "return_time": "18:00", "interests": ["nature"]},
+    "expected_fields": {"interests": ["nature"], "days": 3},
+    "expected_status": "ready",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "closed_place_excluded",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 10000, "return_time": "18:00", "excluded_places": ["panda_base"]},
+    "expected_fields": {"excluded_places": ["panda_base"], "days": 3},
+    "expected_status": "ready",
+    "forbidden_place_ids": ["panda_base"]
+  },
+  {
+    "name": "insufficient_budget",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 1, "return_time": "18:00"},
+    "expected_fields": {"budget_cny": 1.0, "days": 3},
+    "expected_status": "needs_user_choice",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "locked_panda",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 10000, "return_time": "18:00", "locked_place_ids": ["panda_base"]},
+    "expected_fields": {"locked_place_ids": ["panda_base"], "days": 3},
+    "expected_status": "ready",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "invalid_day_count",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 1, "travelers": 2, "budget_cny": 10000, "return_time": "18:00"},
+    "expected_fields": {},
+    "expected_status": "error",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "unsupported_destination",
+    "input": {"destination": "Beijing", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 10000, "return_time": "18:00"},
+    "expected_fields": {"destination": "Beijing", "days": 3},
+    "expected_status": "awaiting_user",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "must_visit_jinli",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 8000, "return_time": "18:00", "must_visit": ["jinli"]},
+    "expected_fields": {"must_visit": ["jinli"], "days": 3},
+    "expected_status": "ready",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "excluded_museum",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 8000, "return_time": "18:00", "excluded_places": ["chengdu_museum"]},
+    "expected_fields": {"excluded_places": ["chengdu_museum"], "days": 3},
+    "expected_status": "ready",
+    "forbidden_place_ids": ["chengdu_museum"]
+  },
+  {
+    "name": "relaxed_pace",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 8000, "return_time": "18:00", "pace": "relaxed"},
+    "expected_fields": {"pace": "relaxed", "travelers": 2},
+    "expected_status": "ready",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "five_day_plan",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 5, "travelers": 2, "budget_cny": 12000, "return_time": "18:00"},
+    "expected_fields": {"days": 5, "budget_cny": 12000.0},
+    "expected_status": "ready",
+    "forbidden_place_ids": []
+  },
+  {
+    "name": "family_group",
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 4, "budget_cny": 12000, "return_time": "18:00", "companions": ["child"]},
+    "expected_fields": {"travelers": 4, "companions": ["child"]},
+    "expected_status": "ready",
+    "forbidden_place_ids": []
+  }
+]

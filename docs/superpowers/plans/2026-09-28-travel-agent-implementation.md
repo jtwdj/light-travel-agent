@@ -4,9 +4,9 @@
 
 **Goal:** 构建一个可运行的成都旅行决策智能体，它能主动补问、记忆偏好、调用五项工具、自检两轮并在保留锁定项目的前提下局部重规划。
 
-**Architecture:** Streamlit 提供分栏工作台；LangGraph 维护 `TravelState` 并编排解析、补问、工具、规划、审查和修正节点；DeepSeek 只负责自然语言理解与说明，预算、路线和冲突由确定性的 Python 工具处理。成都地点数据存放在本地 JSON，偏好和行程版本存放在 SQLite，天气使用 Open-Meteo 并提供预置降级数据。
+**Architecture:** Streamlit 提供分栏工作台；LangGraph 维护 `TravelState` 并编排解析、补问、工具、规划、审查和修正节点；DeepSeek 只负责自然语言理解与说明，预算、路线和冲突由确定性的 Python 工具处理。成都地点数据存放在本地 JSON，当前会话偏好和行程存放在 Streamlit session state，天气使用 Open-Meteo 并提供预置降级数据。
 
-**Tech Stack:** Python 3.11、Streamlit、LangGraph、langchain-openai、DeepSeek Chat、Pydantic 2、httpx、SQLite、pytest、pytest-mock、ruff。
+**Tech Stack:** Python 3.11、Streamlit、LangGraph、langchain-openai、DeepSeek Chat、Pydantic 2、httpx、pytest、pytest-mock、ruff。
 
 ## Global Constraints
 
@@ -18,6 +18,8 @@
 - 最终页面不展示隐藏思维链、API Key、异常堆栈或完整系统提示词。
 - 本地地点库至少包含20个成都地点；不存在的地点不得作为确定事实进入行程。
 - 真实密钥只从 `DEEPSEEK_API_KEY` 读取，仓库仅保存 `.env.example`。
+- 应用方案提交为 PDF，不超过20页，单文件不超过200MB，并覆盖背景、痛点、需求、用户、功能、开发工具、技术方案、AI核心作用、操作流程、交互指南、前景和商业模式。
+- 演示视频不超过5分钟，必须展示 Agent 接收请求、分析决策、工具/模块协同、反馈结果和实际应用价值。
 
 ---
 
@@ -40,7 +42,6 @@
 │   ├── catalog.py                     # 地点库加载与筛选
 │   ├── llm.py                         # DeepSeek接口和结构化解析
 │   ├── planner.py                     # 候选行程构造与局部重排
-│   ├── memory.py                      # SQLite偏好和版本存储
 │   ├── workflow.py                    # LangGraph状态与节点路由
 │   └── tools/
 │       ├── budget.py                  # 预算计算
@@ -754,18 +755,16 @@ git commit -m "feat: orchestrate bounded travel agent workflow"
 
 ---
 
-### Task 8: Memory, Versioning, and Local Replanning
+### Task 8: Session State and Local Replanning (MVP)
 
 **Files:**
-- Create: `src/light_travel/memory.py`
 - Modify: `src/light_travel/planner.py`
 - Modify: `src/light_travel/workflow.py`
-- Create: `tests/test_memory.py`
 - Extend: `tests/test_planner.py`
 - Extend: `tests/test_workflow.py`
 
 **Interfaces:**
-- Produces: `MemoryStore(db_path: Path)`, `load_preferences(profile_id: str) -> TravelRequest | None`, `save_preferences(profile_id: str, request: TravelRequest)`, `save_itinerary(profile_id: str, itinerary: Itinerary) -> int`, `load_itinerary(version_id: int) -> Itinerary`, `CandidatePlanner.replan_affected_scope(selected: Itinerary, change: ReplanRequest, request: TravelRequest, weather: list[WeatherDay]) -> Itinerary`.
+- Produces: session-only preference state and `CandidatePlanner.replan_affected_scope(selected: Itinerary, change: ReplanRequest, request: TravelRequest, weather: list[WeatherDay]) -> Itinerary`.
 
 - [ ] **Step 1: Write failing persistence and lock tests**
 
@@ -793,25 +792,21 @@ Run: `python -m pytest tests/test_memory.py tests/test_planner.py -v`
 
 Expected: FAIL because memory and local replanning are missing.
 
-- [ ] **Step 3: Implement SQLite storage**
-
-Create tables `profiles(profile_id TEXT PRIMARY KEY, request_json TEXT NOT NULL)` and `itineraries(version_id INTEGER PRIMARY KEY AUTOINCREMENT, profile_id TEXT NOT NULL, itinerary_json TEXT NOT NULL, created_at TEXT NOT NULL)`. Use Pydantic JSON serialization and parameterized SQL only.
-
-- [ ] **Step 4: Implement affected-scope replanning and diff**
+- [ ] **Step 3: Implement affected-scope replanning and diff**
 
 Copy locked activities unchanged, compute affected days from `ReplanRequest`, rebuild only those days, validate the full result, and store `added_activity_ids`, `removed_activity_ids`, `moved_activity_ids`, `changed_days`, and `budget_delta_cny`.
 
-- [ ] **Step 5: Run memory and workflow tests**
+- [ ] **Step 4: Run replanning and workflow tests**
 
-Run: `python -m pytest tests/test_memory.py tests/test_planner.py tests/test_workflow.py -v`
+Run: `python -m pytest tests/test_planner.py tests/test_workflow.py -v`
 
 Expected: all tests pass.
 
-- [ ] **Step 6: Commit memory and replanning**
+- [ ] **Step 5: Commit session-only replanning**
 
 ```powershell
-git add src/light_travel/memory.py src/light_travel/planner.py src/light_travel/workflow.py tests
-git commit -m "feat: add preference memory and scoped replanning"
+git add src/light_travel/planner.py src/light_travel/workflow.py tests/test_planner.py tests/test_workflow.py
+git commit -m "feat: add session-only scoped replanning"
 ```
 
 ---
@@ -963,8 +958,8 @@ It must also document the DeepSeek environment variables, demo fallback mode, su
 - [ ] **Step 5: Write submission materials**
 
 - `work-summary.md`: no more than 200 Chinese characters, including concept and AI technology;
-- `application-outline.md`: sections for pain point, users, Agent flow, five tools, innovation, implementation, testing, application value and limitations;
-- `demo-script.md`: 3-minute timeline covering complete request, tool events, two candidates, self-review, locking 熊猫基地 and rainy-day budget replan.
+- `application-outline.md`: a PDF-ready outline of at most 20 pages and under 200MB, covering project background, pain points, users, needs, functions, development tools, Agent flow, five tools, AI core role, operation/interaction guide, innovation, implementation, testing, application value, prospects, business model and limitations;
+- `demo-script.md`: a 5-minute-or-less timeline covering request intake, requirement analysis, tool/module collaboration, two candidates, self-review, locking 熊猫基地, rainy-day budget replan and practical value.
 
 - [ ] **Step 6: Run final verification**
 
