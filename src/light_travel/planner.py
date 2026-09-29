@@ -48,7 +48,21 @@ class CandidatePlanner:
         if request.start_date is None or request.days is None:
             raise ValueError("start_date and days are required to build candidates")
         forecasts = {item.date: item for item in weather}
-        return [self._build(request, forecasts, variant) for variant in ("relaxed", "rich")]
+        candidates = [self._build(request, forecasts, variant) for variant in ("relaxed", "rich")]
+        schedules = [
+            [
+                (day.date, [(a.place_id, a.start_time, a.end_time) for a in day.activities])
+                for day in candidate.days
+            ]
+            for candidate in candidates
+        ]
+        if schedules[0] == schedules[1]:
+            for candidate in candidates:
+                candidate.warnings.append(
+                    "Distinct alternatives could not be produced with the available places "
+                    "and current constraints; both variants have the same schedule."
+                )
+        return candidates
 
     def _build(self, request, forecasts, variant):
         days, warnings, used = [], [], set()
@@ -168,16 +182,35 @@ class CandidatePlanner:
         for day in revised.days:
             for index, original in enumerate(list(day.activities)):
                 key = (day.day_number, original.id)
-                codes = targets.get(key)
+                codes = targets.get(key, set())
+                if (
+                    "senior_intensity" in codes
+                    and self._day_intensity(day) <= SENIOR_INTENSITY_LIMIT
+                ):
+                    codes = codes - {"senior_intensity"}
                 if not codes:
                     continue
                 successor = day.activities[index + 1] if index + 1 < len(day.activities) else None
-                if (
-                    key not in mutable
-                    or not codes <= REVISION_CODES
-                    or (successor is not None and (day.day_number, successor.id) not in mutable)
-                ):
-                    self._warn(revised, day, original, "protected activity or dependent route")
+                if unsupported := codes - REVISION_CODES:
+                    self._warn(
+                        revised,
+                        day,
+                        original,
+                        f"unsupported issue: {', '.join(sorted(unsupported))}",
+                    )
+                    continue
+                if key not in mutable:
+                    self._warn(revised, day, original, "locked/protected activity")
+                    continue
+                if successor is not None and (day.day_number, successor.id) not in mutable:
+                    name = self.catalog.get(successor.place_id).name
+                    self._warn(
+                        revised,
+                        day,
+                        original,
+                        f"route for protected/unaffected successor {name} "
+                        f"({successor.place_id}) would change",
+                    )
                     continue
                 replacement = self._replacement(
                     day, index, original, codes, used, request, itinerary.variant
@@ -219,8 +252,14 @@ class CandidatePlanner:
         ]
         pool.sort(key=lambda p: (p.district != old_place.district, self._rank(p, request, variant)))
         for candidate in pool:
-            total = self._day_intensity(day) - INTENSITY_POINTS[old_place.intensity]
-            if total + INTENSITY_POINTS[candidate.intensity] > self._intensity_limit(request):
+            current_intensity = self._day_intensity(day)
+            total = (
+                current_intensity
+                - INTENSITY_POINTS[old_place.intensity]
+                + INTENSITY_POINTS[candidate.intensity]
+            )
+            improves_senior_issue = "senior_intensity" in codes and total < current_intensity
+            if total > self._intensity_limit(request) and not improves_senior_issue:
                 continue
             districts = [self.catalog.get(a.place_id).district for a in day.activities]
             districts[index] = candidate.district

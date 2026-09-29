@@ -1,4 +1,5 @@
 from datetime import date, time, timedelta
+from itertools import pairwise
 
 import pytest
 
@@ -414,3 +415,84 @@ def test_injected_routes_are_used_and_do_not_consume_lunch(complete_request):
         assert second.route_from_previous.duration_minutes == 65
         assert second.start_time >= time(13, 40)
         assert minutes(second.start_time) - minutes(first.end_time) >= 65 + 60
+
+
+@pytest.mark.parametrize("lock_first", [False, True])
+def test_senior_revision_allows_several_incremental_reductions(complete_request, lock_first):
+    complete_request.companions = ["senior"]
+    catalog = PlaceCatalog(
+        [place(f"medium{i}", intensity="medium") for i in range(4)]
+        + [place(f"low{i}") for i in range(3)]
+    )
+    activities = [
+        activity(f"medium{i}", start, start + 1) for i, start in enumerate([9, 11, 14, 16])
+    ]
+    activities[0].locked = lock_first
+    for previous, following in pairwise(activities):
+        following.route_from_previous = estimate_route(
+            catalog.get(previous.place_id), catalog.get(following.place_id)
+        )
+    original = itinerary(complete_request, activities)
+    original.variant = "rich"
+    original.days[0].intensity_score = 8
+    before = original.model_copy(deep=True)
+    revised = CandidatePlanner(catalog).revise(
+        original, [issue("senior_intensity", [a.place_id for a in activities])], complete_request
+    )
+    assert revised.days[0].intensity_score == 5
+    assert sum(a.place_id.startswith("low") for a in revised.days[0].activities) == 3
+    assert revised.days[1] == original.days[1]
+    assert original == before
+    if lock_first:
+        assert revised.days[0].activities[0] == original.days[0].activities[0]
+    else:
+        assert not revised.warnings
+    for previous, following in pairwise(revised.days[0].activities):
+        assert following.route_from_previous == estimate_route(
+            catalog.get(previous.place_id), catalog.get(following.place_id)
+        )
+    assert not validate_plan(revised, complete_request, {p.id: p for p in catalog.all()}, [])
+
+
+@pytest.mark.parametrize("inventory_size", [0, 1])
+def test_collapsed_candidates_explicitly_warn_that_distinct_alternatives_are_unavailable(
+    complete_request, inventory_size
+):
+    catalog = PlaceCatalog([place(str(i)) for i in range(inventory_size)])
+    candidates = CandidatePlanner(catalog).build_candidates(complete_request, [])
+    for candidate in candidates:
+        assert any(
+            "distinct alternatives could not be produced" in warning.lower()
+            for warning in candidate.warnings
+        )
+        assert len([a for d in candidate.days for a in d.activities]) == inventory_size
+
+
+def test_distinct_candidates_do_not_report_collapsed_alternatives(planner, complete_request):
+    assert all(
+        not any(
+            "distinct alternatives could not be produced" in warning.lower()
+            for warning in candidate.warnings
+        )
+        for candidate in planner.build_candidates(complete_request, [])
+    )
+
+
+@pytest.mark.parametrize(
+    "blocker, expected",
+    [
+        ("unsupported", "unsupported issue: too_many_activities"),
+        ("locked", "locked/protected activity"),
+        ("successor", "protected/unaffected successor keep"),
+    ],
+)
+def test_revision_warnings_identify_the_specific_blocker(complete_request, blocker, expected):
+    catalog = PlaceCatalog([place("wet", indoor=False), place("keep"), place("dry")])
+    activities = [activity("wet", locked=blocker == "locked")]
+    if blocker == "successor":
+        activities.append(activity("keep", 14, 15))
+    original = itinerary(complete_request, activities)
+    code = "too_many_activities" if blocker == "unsupported" else "weather_conflict"
+    revised = CandidatePlanner(catalog).revise(original, [issue(code, ["wet"])], complete_request)
+    assert revised.days == original.days
+    assert any(expected in warning for warning in revised.warnings)
