@@ -22,7 +22,7 @@ from light_travel.planner import CandidatePlanner
 from light_travel.tools.weather import FallbackWeatherClient, WeatherUnavailable
 from light_travel.workflow import TravelAgent
 
-TITLE = "杞昏鏅烘梾"
+TITLE = "轻行智旅"
 PROGRESS_STAGES = ("理解需求", "补充信息", "查询天气", "筛选地点", "计算预算", "检查冲突", "生成说明")
 
 
@@ -297,7 +297,7 @@ def main() -> None:
 
     has_key = bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
     if not has_key:
-        st.warning("閰嶇疆 DeepSeek API Key 后可启用实时语言模型；当前使用安全的本地演示模式。")
+        st.warning("配置 DeepSeek API Key 后可启用实时语言模型；当前使用安全的本地演示模式。")
 
     left, right = st.columns([1, 2], gap="large")
     with left:

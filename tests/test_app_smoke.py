@@ -16,10 +16,9 @@ def test_app_renders_without_api_key():
     app = AppTest.from_file(APP).run(timeout=20)
 
     assert not app.exception
-    import streamlit_app
-
-    assert app.title[0].value == streamlit_app.TITLE
-    assert "DeepSeek API Key" in app.warning[0].value
+    assert app.title[0].value == "轻行智旅"
+    assert app.warning[0].value.startswith("配置 DeepSeek API Key")
+    assert "生成行程" in {button.label for button in app.button}
 
 
 def test_preferences_clear_requires_confirmation_and_resets_summary():
@@ -37,6 +36,8 @@ def test_preferences_clear_requires_confirmation_and_resets_summary():
 
 def test_replacement_control_updates_selected_itinerary():
     app = _run_generated_app()
+    labels = {button.label for button in app.button}
+    assert {"替换此活动", "再给一个方案"} <= labels
     app.button[12].click()
     app = app.run(timeout=20)
     assert len(app.selectbox) >= 2
