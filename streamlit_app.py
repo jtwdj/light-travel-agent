@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
-from datetime import date
+from datetime import date, time
 from pathlib import Path
 
 import streamlit as st
@@ -19,7 +18,11 @@ from light_travel.config import Settings
 from light_travel.llm import DeepSeekLanguageModel, LanguageModelUnavailable
 from light_travel.models import ReplanRequest, TravelRequest
 from light_travel.planner import CandidatePlanner
-from light_travel.tools.weather import FallbackWeatherClient, WeatherUnavailable
+from light_travel.tools.weather import (
+    FallbackWeatherClient,
+    OpenMeteoWeatherClient,
+    WeatherUnavailable,
+)
 from light_travel.workflow import TravelAgent
 
 TITLE = "轻行智旅"
@@ -83,8 +86,9 @@ class UnavailableWeather:
 
 
 def language_model_for_environment():
-    if os.environ.get("DEEPSEEK_API_KEY", "").strip():
-        return DeepSeekLanguageModel(Settings())
+    settings = Settings(_env_file=ROOT / ".env")
+    if settings.deepseek_api_key is not None and settings.deepseek_api_key.get_secret_value().strip():
+        return DeepSeekLanguageModel(settings)
     return DemoLanguageModel()
 
 
@@ -92,7 +96,7 @@ def build_agent() -> TravelAgent:
     catalog = PlaceCatalog.from_json(ROOT / "data" / "chengdu_places.json")
     return TravelAgent(
         language_model_for_environment(),
-        UnavailableWeather(),
+        OpenMeteoWeatherClient(),
         CandidatePlanner(catalog),
         fallback_weather_client=FallbackWeatherClient(ROOT / "data" / "fallback_weather.json"),
     )
@@ -113,9 +117,8 @@ def _initial_state() -> None:
         st.session_state.setdefault(key, value)
 
 
-def _request_payload(destination: str, origin: str, start: date, days: int, travelers: int, budget: float, pace: str, interests: list[str]) -> str:
-    return json.dumps(
-        {
+def _request_payload(destination: str, origin: str, start: date, days: int, travelers: int, budget: float, pace: str, interests: list[str], return_time: time | None = None) -> str:
+    payload = {
             "destination": destination,
             "origin": origin,
             "start_date": start.isoformat(),
@@ -124,10 +127,10 @@ def _request_payload(destination: str, origin: str, start: date, days: int, trav
             "budget_cny": budget,
             "pace": pace,
             "interests": interests,
-            "return_time": "18:00",
-        },
-        ensure_ascii=False,
-    )
+    }
+    if return_time is not None:
+        payload["return_time"] = return_time.isoformat()
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def _public_error(message: str) -> None:
@@ -143,18 +146,16 @@ def _preference_summary() -> str:
     return f"当前偏好：{preferences.get('pace', 'balanced')} · 兴趣：{interests}"
 
 
-def _replace_activity(candidate, choice_id: str, catalog) -> str | None:
-    for day in candidate.days:
-        for activity in day.activities:
-            if activity.locked:
-                continue
-            place = catalog.get(choice_id)
-            activity.place_id = place.id
-            activity.cost_cny = place.cost_cny
-            activity.source = place.source
-            activity.reason = f"手动替换为 {place.name}"
-            return place.name
-    return None
+def _replace_activity(candidate, choice_id: str, catalog, request=None, weather=None):
+    if request is None:
+        raise ValueError("replacement requires the current travel request")
+    updated, issues = CandidatePlanner(catalog).replace_activity(
+        candidate, choice_id, request, weather or []
+    )
+    errors = [issue.message for issue in issues if issue.severity == "error"]
+    if errors:
+        raise ValueError("；".join(errors))
+    return updated, catalog.get(choice_id).name, issues
 
 
 def _render_progress(state: dict) -> None:
@@ -198,7 +199,7 @@ def _render_budget(candidate) -> None:
     st.table([{"类别": key, "金额": f"¥{value:,.0f}"} for key, value in budget.categories.items()])
 
 
-def _render_candidate(candidate, state: dict, index: int) -> None:
+def _render_candidate_legacy(candidate, state: dict, index: int) -> None:
     st.subheader("方案 A · 舒缓" if candidate.variant == "relaxed" else "方案 B · 丰富")
     _render_budget(candidate)
     issues = state.get("candidate_issues", {}).get(candidate.id, [])
@@ -277,15 +278,23 @@ def _render_candidate(candidate, state: dict, index: int) -> None:
         labels = {place.id: place.name for place in catalog.all()}
         choice = st.selectbox("选择替换活动", options, format_func=lambda value: labels[value], key=f"replacement-choice-{index}")
         if st.button("确认替换", key=f"confirm-replace-{index}"):
-            replacement = _replace_activity(candidate, choice, catalog)
-            if replacement:
+            try:
+                updated, replacement, replacement_issues = _replace_activity(
+                    candidate,
+                    choice,
+                    catalog,
+                    state.get("request"),
+                    state.get("weather", []),
+                )
+                state["candidates"][index] = updated
                 if st.session_state.get("selected") and st.session_state["selected"].id == candidate.id:
-                    st.session_state["selected"] = candidate.model_copy(deep=True)
+                    st.session_state["selected"] = updated.model_copy(deep=True)
                     state["selected"] = st.session_state["selected"]
+                state.setdefault("candidate_issues", {})[updated.id] = replacement_issues
                 st.session_state["replacement_candidate_index"] = None
                 st.session_state["notice"] = f"已完成活动替换为 {replacement}。"
-            else:
-                st.session_state["notice"] = "所有活动均已锁定，暂无可替换项。"
+            except ValueError as error:
+                st.session_state["notice"] = f"替换失败：{error}"
             st.rerun()
 
 
@@ -295,7 +304,8 @@ def main() -> None:
     st.title(TITLE)
     st.caption("请求 → 分析 → 工具协作 → 反馈循环 · 本地演示工作台")
 
-    has_key = bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
+    settings = Settings(_env_file=ROOT / ".env")
+    has_key = settings.deepseek_api_key is not None and bool(settings.deepseek_api_key.get_secret_value().strip())
     if not has_key:
         st.warning("配置 DeepSeek API Key 后可启用实时语言模型；当前使用安全的本地演示模式。")
 
@@ -308,12 +318,18 @@ def main() -> None:
         days = st.slider("旅行天数", 2, 5, 3)
         travelers = st.number_input("同行人数", 1, 8, 2)
         budget = st.number_input("总预算（元）", min_value=1.0, value=3000.0, step=100.0)
-        pace = st.selectbox("节奏", ["relaxed", "balanced", "intensive"], index=1, format_func={"relaxed": "舒缓", "balanced": "均衡", "intensive": "紧凑"}.get)
-        interests = st.multiselect("兴趣", ["文化", "美食", "自然", "亲子", "经典"], default=["文化", "美食"])
+        preferences = st.session_state.get("preferences", {})
+        pace_options = ["relaxed", "balanced", "intensive"]
+        pace = st.selectbox("节奏", pace_options, index=pace_options.index(preferences.get("pace", "balanced")), format_func={"relaxed": "舒缓", "balanced": "均衡", "intensive": "紧凑"}.get)
+        interests = st.multiselect("兴趣", ["文化", "美食", "自然", "亲子", "经典"], default=preferences.get("interests", ["文化", "美食"]))
+        set_return_time = st.checkbox("设置返程时间", value=True)
+        return_time = st.time_input("返程时间", value=time(18), disabled=not set_return_time)
+        if not st.session_state.get("confirm_clear_preferences") and not st.session_state.get("clear_completed"):
+            st.session_state["preferences"] = {"pace": pace, "interests": interests}
         generate = st.button("生成行程", type="primary", use_container_width=True, disabled=not (destination.strip() and origin.strip()))
         if generate:
             try:
-                payload = _request_payload(destination, origin, start, days, travelers, budget, pace, interests)
+                payload = _request_payload(destination, origin, start, days, travelers, budget, pace, interests, return_time if set_return_time else None)
                 state = build_agent().run_turn({}, payload)
                 st.session_state["agent_state"] = state
                 st.session_state["selected"] = state.get("selected")

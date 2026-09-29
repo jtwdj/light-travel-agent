@@ -195,11 +195,20 @@ class TravelAgent:
                 "warnings": _unique([*state.get("warnings", []), "行程调整请求暂不可用，请重试。"]),
             }
         events = [*state.get("tool_events", []), _event("parse_replan")]
+        request = state["request"]
+        if request is None or request.budget_cny is None:
+            return {**state, "status": "error", "issues": [], "warnings": _unique([*state.get("warnings", []), "无法在缺少预算时调整行程。"])}
+        if change.budget_delta_cny > 0:
+            return {**state, "status": "error", "issues": [], "warnings": _unique([*state.get("warnings", []), "预算调整只能降低预算目标。"])}
+        target_budget = request.budget_cny + change.budget_delta_cny
+        if target_budget <= 0:
+            return {**state, "status": "error", "issues": [], "warnings": _unique([*state.get("warnings", []), "调整后的预算必须大于零。"])}
+        target_request = request.model_copy(update={"budget_cny": target_budget})
         try:
             replanned = self._observed_planner(events).replan_affected_scope(
                 selected,
                 change,
-                state["request"],
+                request,
                 state.get("weather", []),
             )
         except _COLLABORATOR_ERRORS:
@@ -210,8 +219,33 @@ class TravelAgent:
                 "warnings": _unique([*state.get("warnings", []), "行程调整暂不可用，请重试。"]),
             }
         events.append(_event("replan_affected_scope"))
-        events.append(_event("calculate_budget"))
-        events.append(_event("validate_plan"))
+        try:
+            replanned.budget = self.budget_tool(replanned, target_request)
+            events.append(_event("calculate_budget"))
+            issues = self.validation_tool(
+                replanned,
+                target_request,
+                state.get("places", {}),
+                state.get("weather", []),
+            )
+            events.append(_event("validate_plan"))
+        except _COLLABORATOR_ERRORS:
+            return {
+                **state,
+                "selected": replanned,
+                "status": "error",
+                "tool_events": [*events, _event("calculate_budget", "error")],
+                "warnings": _unique([*state.get("warnings", []), "行程调整后的预算或冲突检查暂不可用，请重试。"]),
+            }
+        previous_total = selected.budget.total_cny if selected.budget else None
+        if previous_total is None:
+            previous_total = self.budget_tool(selected, request).total_cny
+            events.append(_event("calculate_budget"))
+        replanned.diff = self.planner._replan_diff(
+            selected,
+            replanned,
+            previous_total,
+        )
         candidates = [
             replanned if candidate.id == selected.id else candidate
             for candidate in state.get("candidates", [])
@@ -220,11 +254,11 @@ class TravelAgent:
             **state,
             "selected": replanned,
             "candidates": candidates,
-            "issues": [],
-            "candidate_issues": {replanned.id: []},
+            "issues": issues,
+            "candidate_issues": {replanned.id: issues},
             "revision_count": 0,
             "tool_events": events,
-            "status": "ready",
+            "status": "needs_user_choice" if issues else "ready",
             "warnings": _unique([*state.get("warnings", []), *replanned.warnings]),
             "explanation": state.get("explanation", ""),
         }

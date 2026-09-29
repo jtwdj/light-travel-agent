@@ -293,6 +293,66 @@ class CandidatePlanner:
                 revised.warnings.append(warning)
         return revised
 
+    def replace_activity(
+        self,
+        itinerary: Itinerary,
+        choice_id: str,
+        request: TravelRequest,
+        weather: list[WeatherDay],
+    ) -> tuple[Itinerary, list[PlanIssue]]:
+        """Replace the first editable activity and rebuild all derived fields.
+
+        The operation is transactional: invalid, duplicate, closed, weather-
+        incompatible, or otherwise unschedulable choices leave the itinerary
+        unchanged and return validation issues for the caller to display.
+        """
+        place = self.catalog.get(choice_id)
+        selected = itinerary.model_copy(deep=True)
+        target = next(
+            (
+                (day, index, activity)
+                for day in selected.days
+                for index, activity in enumerate(day.activities)
+                if not self._protected(activity, request)
+            ),
+            None,
+        )
+        if target is None:
+            raise ValueError("all activities are locked or protected")
+        day, index, original = target
+        duplicate = any(
+            activity.place_id == place.id
+            for candidate_day in selected.days
+            for activity in candidate_day.activities
+            if activity.id != original.id
+        )
+        if duplicate:
+            raise ValueError("the selected place is already scheduled")
+        rainy = next((item.rain_probability >= RAIN_CONFLICT_THRESHOLD for item in weather if item.date == day.date), False)
+        if not self._eligible(place, request, day.date, rainy):
+            raise ValueError("the selected place is closed or incompatible with the request")
+        previous = day.activities[index - 1] if index else None
+        successor = day.activities[index + 1] if index + 1 < len(day.activities) else None
+        route = self.route_tool(self.catalog.get(previous.place_id), place) if previous else None
+        earliest = _minutes(original.start_time)
+        if previous:
+            earliest = max(earliest, _after_gap(_minutes(previous.end_time), route.duration_minutes + self._rest(request, selected.variant)))
+        slot = _slot(place, earliest, min(_minutes(original.end_time), self._deadline(request, selected.variant, day.day_number)))
+        if slot is None:
+            raise ValueError("the selected place does not fit this time slot")
+        if successor:
+            outgoing = self.route_tool(place, self.catalog.get(successor.place_id))
+            if _after_gap(slot[1], outgoing.duration_minutes + self._rest(request, selected.variant)) > _minutes(successor.start_time):
+                raise ValueError("the selected place would create a route or time conflict")
+        day.activities[index] = self._activity(place, slot, route, request, original.id)
+        if successor:
+            successor.route_from_previous = self.route_tool(place, self.catalog.get(successor.place_id))
+        day.intensity_score = self._day_intensity(day)
+        selected.budget = calculate_budget(selected, request)
+        selected.diff = self._replan_diff(itinerary, selected, (itinerary.budget or calculate_budget(itinerary, request)).total_cny)
+        issues = self._validate_replanned(selected, request, weather)
+        return selected, issues
+
     @staticmethod
     def _replan_issue_code(change: ReplanRequest) -> str:
         reason = change.reason.casefold()
