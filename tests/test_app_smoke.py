@@ -33,6 +33,12 @@ def test_preferences_clear_requires_confirmation_and_resets_summary():
     assert app.session_state["preferences"] == {}
     assert [item.value for item in app.caption] != before
 
+    clear_button = next(button for button in app.button if button.label == "清除已记住偏好")
+    clear_button.click()
+    app = app.run(timeout=20)
+    assert app.session_state["confirm_clear_preferences"] is True
+    assert any(button.label == "确认清除偏好" for button in app.button)
+
 
 def test_replacement_control_updates_selected_itinerary():
     app = _run_generated_app()

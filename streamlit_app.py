@@ -335,8 +335,8 @@ def main() -> None:
             except (LanguageModelUnavailable, ValidationError, ValueError, OSError):
                 _public_error("调整暂时不可用，请稍后重试。")
         if st.button("清除已记住偏好", use_container_width=True):
-            st.session_state["preferences"] = {}
-            st.session_state["notice"] = "已清除本次会话的偏好。"
+            st.session_state["confirm_clear_preferences"] = True
+            st.session_state["notice"] = None
         if (
             not st.session_state.get("preferences")
             and st.session_state.get("notice")

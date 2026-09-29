@@ -10,6 +10,16 @@ Validation performed:
 - `.venv\\Scripts\\python.exe -m pytest -q` — 117 passed.
 - `.venv\\Scripts\\ruff.exe check streamlit_app.py tests/test_app_smoke.py` — passed.
 
+## Confirmation follow-up
+
+Updated the primary `清除已记住偏好` action to only open the confirmation state; preference data is cleared exclusively by `确认清除偏好`. Added an AppTest regression covering a second clear attempt after a completed clear and asserting that confirmation is required again.
+
+Validation performed:
+
+- `.venv\\Scripts\\python.exe -m pytest tests/test_app_smoke.py -q` — 5 passed.
+- `.venv\\Scripts\\python.exe -m pytest -q` — 123 passed.
+- `.venv\\Scripts\\ruff.exe check streamlit_app.py tests/test_app_smoke.py` — passed.
+
 ## Encoding follow-up
 
 Replaced the mojibake page title with the exact `轻行智旅` literal and corrected the warning prefix to `配置 DeepSeek API Key`. Strengthened `tests/test_app_smoke.py` to assert the exact title, warning prefix, and required action labels `生成行程`, `替换此活动`, and `再给一个方案`.
