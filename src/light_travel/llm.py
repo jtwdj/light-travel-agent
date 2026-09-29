@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Protocol, TypeVar
 
+from langchain_core.exceptions import OutputParserException
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, ValidationError
 
@@ -150,6 +151,12 @@ class DeepSeekLanguageModel:
                 ]
             try:
                 response = structured_chat.invoke(attempt_messages)
+            except OutputParserException as error:
+                if attempt == 1:
+                    raise LanguageModelUnavailable(
+                        "Structured language-model output is unavailable"
+                    ) from error
+                continue
             except Exception as error:
                 raise LanguageModelUnavailable("Structured language-model output is unavailable") from error
             try:

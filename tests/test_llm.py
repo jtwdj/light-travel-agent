@@ -1,6 +1,7 @@
 from datetime import date
 
 import pytest
+from langchain_core.exceptions import OutputParserException
 
 from light_travel.llm import DeepSeekLanguageModel, LanguageModelUnavailable
 from light_travel.models import ReplanRequest, TravelRequest
@@ -105,8 +106,10 @@ def test_clarification_returns_none_when_every_required_field_is_present():
     assert DeepSeekLanguageModel(chat=FakeChatModel([])).clarifying_question(request) is None
 
 
-def test_parse_request_retries_invalid_structured_output_exactly_once():
-    chat = FakeChatModel([{"days": 1}, TravelRequest.model_construct(days=3)])
+def test_parse_request_retries_output_parser_exception_exactly_once():
+    chat = FakeChatModel(
+        [OutputParserException("invalid JSON"), TravelRequest.model_construct(days=3)]
+    )
 
     parsed = DeepSeekLanguageModel(chat=chat).parse_request("\u53bb\u6210\u90fd3\u5929")
 
@@ -115,8 +118,10 @@ def test_parse_request_retries_invalid_structured_output_exactly_once():
     assert "schema correction" in chat.messages[1][-1]["content"]
 
 
-def test_parse_request_raises_named_error_after_one_invalid_output_retry():
-    chat = FakeChatModel([{"days": 1}, {"days": 1}])
+def test_parse_request_raises_named_error_after_second_output_parser_exception():
+    chat = FakeChatModel(
+        [OutputParserException("invalid JSON"), OutputParserException("still invalid")]
+    )
 
     with pytest.raises(LanguageModelUnavailable):
         DeepSeekLanguageModel(chat=chat).parse_request("\u53bb\u6210\u90fd3\u5929")
