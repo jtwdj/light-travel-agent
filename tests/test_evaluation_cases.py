@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from light_travel.catalog import PlaceCatalog
-from light_travel.models import TravelRequest, WeatherDay
+from light_travel.models import ReplanRequest, TravelRequest, WeatherDay
 from light_travel.planner import CandidatePlanner
 from light_travel.workflow import TravelAgent
 
@@ -33,6 +33,16 @@ class DemoLanguageModel:
     @staticmethod
     def explain_candidates(request, candidates):
         return "Deterministic demo explanation"
+
+    @staticmethod
+    def parse_replan_request(text, selected):
+        affected_days = [day.day_number for day in selected.days]
+        return ReplanRequest(
+            reason=text,
+            affected_days=affected_days,
+            require_indoor="rain" in text.casefold() or "雨" in text,
+            budget_delta_cny=-500 if "budget" in text.casefold() else 0,
+        )
 
 
 class DemoWeather:
@@ -94,7 +104,72 @@ def test_fixture_evaluation_reaches_ninety_percent(agent):
             }
             for place_id in case["forbidden_place_ids"]
         )
-        return fields_match and forbidden_absent and state["status"] == case["expected_status"]
+        behavior = case.get("behavior", {})
+        behavior_match = True
+        if behavior.get("type") == "rain_replan":
+            selected = state["candidates"][0].model_copy(deep=True)
+            before = {
+                day.day_number: [activity.place_id for activity in day.activities]
+                for day in selected.days
+            }
+            state = {
+                **state,
+                "weather": [
+                    day.model_copy(update={"rain_probability": 90})
+                    for day in state.get("weather", [])
+                ],
+                "selected": selected,
+            }
+            replanned = agent.run_turn(state, behavior["text"])
+            affected_days = set(behavior["affected_days"])
+            behavior_match = (
+                replanned["status"] == "ready"
+                and any(
+                    before[day.day_number]
+                    != [activity.place_id for activity in day.activities]
+                    for day in replanned["selected"].days
+                    if day.day_number in affected_days
+                )
+                and any(
+                    state["places"][activity.place_id].indoor
+                    for day in replanned["selected"].days
+                    if day.day_number in affected_days
+                    for activity in day.activities
+                )
+                and any(event["tool"] == "replan_affected_scope" for event in replanned["tool_events"])
+            )
+        elif behavior.get("type") == "closed_day":
+            closed_date = behavior["date"]
+            behavior_match = all(
+                activity.place_id != behavior["place_id"]
+                for candidate in state.get("candidates", [])
+                for day in candidate.days
+                if day.date.isoformat() == closed_date
+                for activity in day.activities
+            )
+        elif behavior.get("type") == "locked_replan":
+            selected = state["candidates"][0].model_copy(deep=True)
+            locked_before = [
+                (day.day_number, activity.id, activity.place_id, activity.start_time, activity.end_time)
+                for day in selected.days
+                for activity in day.activities
+                if activity.place_id == behavior["place_id"]
+            ]
+            state = {**state, "selected": selected}
+            replanned = agent.run_turn(state, behavior["text"])
+            locked_after = [
+                (day.day_number, activity.id, activity.place_id, activity.start_time, activity.end_time)
+                for day in replanned["selected"].days
+                for activity in day.activities
+                if activity.place_id == behavior["place_id"]
+            ]
+            behavior_match = replanned["status"] == "ready" and locked_after == locked_before
+        return (
+            fields_match
+            and forbidden_absent
+            and behavior_match
+            and state["status"] == case["expected_status"]
+        )
 
     correct = sum(run_case(case) for case in evaluation_cases)
     assert correct / len(evaluation_cases) >= 0.90

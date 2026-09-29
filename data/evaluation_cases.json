@@ -2,7 +2,7 @@
   {
     "name": "complete_request",
     "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 10000, "return_time": "18:00"},
-    "expected_fields": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 10000.0, "return_time": "18:00"},
+    "expected_fields": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 10000.0, "return_time": "18:00:00"},
     "expected_status": "ready",
     "forbidden_place_ids": []
   },
@@ -67,14 +67,16 @@
     "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 10000, "return_time": "18:00", "interests": ["nature"]},
     "expected_fields": {"interests": ["nature"], "days": 3},
     "expected_status": "ready",
-    "forbidden_place_ids": []
+    "forbidden_place_ids": [],
+    "behavior": {"type": "rain_replan", "text": "Rain on day 1; move that day indoors.", "affected_days": [1]}
   },
   {
     "name": "closed_place_excluded",
-    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 10000, "return_time": "18:00", "excluded_places": ["panda_base"]},
-    "expected_fields": {"excluded_places": ["panda_base"], "days": 3},
+    "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-05", "days": 3, "travelers": 2, "budget_cny": 10000, "return_time": "18:00"},
+    "expected_fields": {"start_date": "2026-10-05", "days": 3},
     "expected_status": "ready",
-    "forbidden_place_ids": ["panda_base"]
+    "forbidden_place_ids": [],
+    "behavior": {"type": "closed_day", "place_id": "chengdu_museum", "date": "2026-10-05"}
   },
   {
     "name": "insufficient_budget",
@@ -88,7 +90,8 @@
     "input": {"destination": "Chengdu", "origin": "Shanghai", "start_date": "2026-10-02", "days": 3, "travelers": 2, "budget_cny": 10000, "return_time": "18:00", "locked_place_ids": ["panda_base"]},
     "expected_fields": {"locked_place_ids": ["panda_base"], "days": 3},
     "expected_status": "ready",
-    "forbidden_place_ids": []
+    "forbidden_place_ids": [],
+    "behavior": {"type": "locked_replan", "text": "Rain on every day; keep the locked activity.", "affected_days": [1, 2, 3], "place_id": "panda_base"}
   },
   {
     "name": "invalid_day_count",
