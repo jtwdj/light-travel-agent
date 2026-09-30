@@ -10,3 +10,7 @@ __pycache__/
 data/*.db
 .streamlit/secrets.toml
 work/
+tmp/
+outputs/pdf/rendered/
+outputs/*.log
+outputs/*.png
