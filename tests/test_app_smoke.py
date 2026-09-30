@@ -62,3 +62,14 @@ def test_environment_key_selects_real_language_model(monkeypatch: pytest.MonkeyP
 
     model = streamlit_app.language_model_for_environment()
     assert model.__class__.__name__ == "DeepSeekLanguageModel"
+
+
+def test_streamlit_secret_selects_real_language_model(monkeypatch: pytest.MonkeyPatch):
+    import streamlit_app
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr(streamlit_app.st, "secrets", {"DEEPSEEK_API_KEY": "cloud-key"})
+
+    model = streamlit_app.language_model_for_environment()
+
+    assert model.__class__.__name__ == "DeepSeekLanguageModel"

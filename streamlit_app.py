@@ -9,6 +9,7 @@ from pathlib import Path
 
 import streamlit as st
 from pydantic import ValidationError
+from streamlit.errors import StreamlitSecretNotFoundError
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -87,6 +88,22 @@ class UnavailableWeather:
 
 def language_model_for_environment():
     settings = Settings(_env_file=ROOT / ".env")
+    cloud_key = None
+    cloud_base_url = None
+    cloud_model = None
+    try:
+        cloud_key = st.secrets.get("DEEPSEEK_API_KEY")
+        cloud_base_url = st.secrets.get("DEEPSEEK_BASE_URL")
+        cloud_model = st.secrets.get("DEEPSEEK_MODEL")
+    except StreamlitSecretNotFoundError:
+        # Streamlit raises when no local secrets file exists; .env remains supported.
+        pass
+    if cloud_key:
+        settings = Settings(
+            deepseek_api_key=str(cloud_key),
+            deepseek_base_url=str(cloud_base_url or settings.deepseek_base_url),
+            deepseek_model=str(cloud_model or settings.deepseek_model),
+        )
     if settings.deepseek_api_key is not None and settings.deepseek_api_key.get_secret_value().strip():
         return DeepSeekLanguageModel(settings)
     return DemoLanguageModel()
