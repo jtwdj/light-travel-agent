@@ -142,6 +142,26 @@ def test_complete_request_produces_priced_reviewed_candidates(
     assert not {"messages", "reasoning", "chain_of_thought", "system_prompt"} & set(state)
 
 
+def test_non_chengdu_request_uses_only_selected_city_places(
+    destination_catalog, language, weather, complete_text
+):
+    planner = CandidatePlanner(destination_catalog)
+    agent = TravelAgent(language, weather, planner)
+    values = json.loads(complete_text)
+    values["destination"] = "西安"
+    state = agent.run_turn({}, json.dumps(values))
+
+    assert state["status"] == "ready"
+    assert state["places"]
+    assert all(place.destination == "西安" for place in state["places"].values())
+    assert all(
+        activity.place_id.startswith("xian_")
+        for candidate in state["candidates"]
+        for day in candidate.days
+        for activity in day.activities
+    )
+
+
 def test_weather_fallback_is_explicit_and_labelled(agent, weather, complete_text):
     weather.unavailable = True
     state = agent.run_turn({}, complete_text)
@@ -228,7 +248,7 @@ def test_new_turn_resets_revision_limit_events_and_stale_selection(agent, comple
 
 def test_unsupported_destination_stops_before_tool_calls(agent, weather, complete_text):
     values = json.loads(complete_text)
-    values["destination"] = "Beijing"
+    values["destination"] = "不存在的城市"
     state = agent.run_turn({}, json.dumps(values))
     assert state["status"] == "awaiting_user"
     assert "成都" in state["clarifying_question"]

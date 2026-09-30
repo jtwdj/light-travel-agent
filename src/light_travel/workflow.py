@@ -8,6 +8,8 @@ from typing import Literal, Protocol, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from light_travel.catalog import PlaceCatalog
+from light_travel.destinations import SUPPORTED_DESTINATIONS, canonical_destination
 from light_travel.llm import LanguageModelUnavailable, TravelLanguageModel
 from light_travel.models import (
     BudgetBreakdown,
@@ -205,7 +207,8 @@ class TravelAgent:
             return {**state, "status": "error", "issues": [], "warnings": _unique([*state.get("warnings", []), "调整后的预算必须大于零。"])}
         target_request = request.model_copy(update={"budget_cny": target_budget})
         try:
-            replanned = self._observed_planner(events).replan_affected_scope(
+            catalog = PlaceCatalog(list(state.get("places", {}).values()))
+            replanned = self._observed_planner(events, catalog).replan_affected_scope(
                 selected,
                 change,
                 request,
@@ -276,8 +279,10 @@ class TravelAgent:
                 "tool_events": [],
                 "warnings": _unique([*state.get("warnings", []), "需求解析暂不可用，请重试。"]),
             }
-        if request.destination.strip().casefold() not in {"成都", "成都市", "chengdu"}:
-            question = "目前仅支持成都旅行，是否改为成都？"
+        canonical = canonical_destination(request.destination)
+        if canonical is None:
+            supported = "、".join(SUPPORTED_DESTINATIONS)
+            question = f"当前支持的目的地包括：{supported}。请重新选择一个目的地。"
         elif question is None and request.days is None:
             question = "这次计划旅行几天（2至5天）？"
         return {
@@ -339,7 +344,12 @@ class TravelAgent:
         if missing:
             warnings.append(f"以下日期缺少天气数据，无法核验雨天风险：{', '.join(missing)}。")
         try:
-            places = self.planner.catalog.search(set(), None, "high", set())
+            destination = canonical_destination(request.destination)
+            if destination is None:
+                raise ValueError("unsupported destination")
+            places = self.planner.catalog.for_destination(destination).search(
+                set(), None, "high", set()
+            )
         except _COLLABORATOR_ERRORS:
             return {
                 "status": "error",
@@ -371,7 +381,9 @@ class TravelAgent:
     def _after_gather(state: TravelState) -> Literal["build_candidates", "__end__"]:
         return END if state.get("status") == "error" else "build_candidates"
 
-    def _observed_planner(self, events: list[ToolEvent]):
+    def _observed_planner(
+        self, events: list[ToolEvent], catalog: PlaceCatalog | None = None
+    ) -> CandidatePlanner:
         """Deep-clone mutable planner/tool state before adding route observation.
 
         This requires injected planners and bound route-tool owners to support
@@ -379,6 +391,8 @@ class TravelAgent:
         should therefore be pure or close only over immutable configuration.
         """
         planner = deepcopy(self.planner)
+        if catalog is not None:
+            planner.catalog = catalog
         route_tool = planner.route_tool
 
         def observed_route(origin, destination):
@@ -408,7 +422,8 @@ class TravelAgent:
     def build_candidates(self, state: TravelState) -> TravelState:
         events = []
         try:
-            candidates = self._observed_planner(events).build_candidates(
+            catalog = PlaceCatalog(list(state.get("places", {}).values()))
+            candidates = self._observed_planner(events, catalog).build_candidates(
                 state["request"], state["weather"]
             )
         except _COLLABORATOR_ERRORS:
@@ -485,7 +500,8 @@ class TravelAgent:
 
     def revise_plan(self, state: TravelState) -> TravelState:
         events, candidates = [], []
-        planner = self._observed_planner(events)
+        catalog = PlaceCatalog(list(state.get("places", {}).values()))
+        planner = self._observed_planner(events, catalog)
         for candidate in state["candidates"]:
             issues = state["candidate_issues"][candidate.id]
             if issues:

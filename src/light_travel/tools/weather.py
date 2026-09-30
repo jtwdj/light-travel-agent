@@ -6,11 +6,10 @@ from pathlib import Path
 
 import httpx
 
+from light_travel.destinations import destination_profile
 from light_travel.models import WeatherDay
 
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
-CHENGDU_LATITUDE = 30.5728
-CHENGDU_LONGITUDE = 104.0668
 REQUEST_TIMEOUT_SECONDS = 5.0
 DEFAULT_FALLBACK_PATH = Path(__file__).resolve().parents[3] / "data" / "fallback_weather.json"
 
@@ -20,7 +19,7 @@ class WeatherUnavailable(RuntimeError):
 
 
 class OpenMeteoWeatherClient:
-    """Retrieve daily Chengdu forecasts from Open-Meteo."""
+    """Retrieve daily forecasts for a supported destination from Open-Meteo."""
 
     def __init__(self, client: httpx.Client | None = None):
         self._client = client or httpx.Client()
@@ -28,11 +27,12 @@ class OpenMeteoWeatherClient:
     def lookup(self, city: str, start: date, end: date) -> list[WeatherDay]:
         _validate_date_range(start, end)
         try:
+            profile = destination_profile(city)
             response = self._client.get(
                 OPEN_METEO_URL,
                 params={
-                    "latitude": CHENGDU_LATITUDE,
-                    "longitude": CHENGDU_LONGITUDE,
+                    "latitude": profile.latitude,
+                    "longitude": profile.longitude,
                     "daily": (
                         "temperature_2m_max,temperature_2m_min,"
                         "precipitation_probability_max,weather_code"
