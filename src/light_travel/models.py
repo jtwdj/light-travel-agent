@@ -38,6 +38,7 @@ class Place(BaseModel):
     duration_minutes: int = Field(gt=0)
     intensity: Literal["low", "medium", "high"]
     source: str
+    destination: str = "成都"
 
 
 class WeatherDay(BaseModel):

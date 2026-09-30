@@ -18,8 +18,21 @@ class PlaceCatalog:
         payload = json.loads(path.read_text(encoding="utf-8"))
         return cls([Place.model_validate(item) for item in payload])
 
+    @classmethod
+    def from_destination_json(cls, path: Path) -> "PlaceCatalog":
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        places = []
+        for destination, records in payload.items():
+            for record in records:
+                item = {"destination": destination, **record}
+                places.append(Place.model_validate(item))
+        return cls(places)
+
     def all(self) -> list[Place]:
         return list(self._places)
+
+    def for_destination(self, destination: str) -> "PlaceCatalog":
+        return type(self)([place for place in self._places if place.destination == destination])
 
     def get(self, place_id: str) -> Place:
         return self._by_id[place_id]

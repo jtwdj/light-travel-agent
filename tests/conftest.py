@@ -14,6 +14,12 @@ def place_catalog() -> PlaceCatalog:
 
 
 @pytest.fixture
+def destination_catalog() -> PlaceCatalog:
+    data_path = Path(__file__).resolve().parents[1] / "data" / "china_places.json"
+    return PlaceCatalog.from_destination_json(data_path)
+
+
+@pytest.fixture
 def complete_request() -> TravelRequest:
     return TravelRequest(
         destination="Chengdu",
