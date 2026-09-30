@@ -31,8 +31,24 @@ def test_app_renders_without_api_key():
 
     assert not app.exception
     assert app.title[0].value == "轻行智旅"
-    assert app.warning[0].value.startswith("配置 DeepSeek API Key")
+    assert app.warning[0].value.startswith("配置大模型密钥")
     assert "生成行程" in {button.label for button in app.button}
+
+
+def test_app_exposes_national_destinations_and_chinese_labels():
+    app = AppTest.from_file(APP).run(timeout=20)
+
+    assert app.selectbox[0].label == "目的地"
+    assert any("北京" in option for option in app.selectbox[0].options)
+    assert "出发城市" in {widget.label for widget in app.text_input}
+    visible = "\n".join(
+        str(element.value)
+        for collection in (app.title, app.header, app.subheader, app.caption, app.warning, app.info)
+        for element in collection
+    )
+    assert "weather_lookup" not in visible
+    assert "search_places" not in visible
+    assert "Agent" not in visible
 
 
 def test_noncore_preference_and_replacement_controls_are_removed():

@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from light_travel.catalog import PlaceCatalog
 from light_travel.config import Settings
+from light_travel.destinations import SUPPORTED_DESTINATIONS
 from light_travel.llm import DeepSeekLanguageModel, LanguageModelUnavailable
 from light_travel.models import ReplanRequest, TravelRequest
 from light_travel.planner import CandidatePlanner
@@ -28,6 +29,28 @@ from light_travel.workflow import TravelAgent
 
 TITLE = "轻行智旅"
 PROGRESS_STAGES = ("理解需求", "补充信息", "查询天气", "筛选地点", "计算预算", "检查冲突", "生成说明")
+TOOL_LABELS = {
+    "parse_replan": "解析调整需求",
+    "replan_affected_scope": "局部重排行程",
+    "weather_lookup": "查询实时天气",
+    "weather_fallback": "读取演示天气",
+    "search_places": "筛选目的地",
+    "estimate_route": "估算景点路线",
+    "calculate_budget": "计算预算",
+    "validate_plan": "检查行程冲突",
+    "build_candidates": "生成候选方案",
+    "revise_plan": "修正候选方案",
+}
+SOURCE_LABELS = {
+    "open-meteo": "实时天气数据",
+    "fallback": "演示天气数据",
+    "unavailable": "数据暂不可用",
+    "test-live-weather": "测试天气数据",
+    "Coordinate-based planning estimate; not live navigation": "路线坐标估算（非实时导航）",
+    "Python cost calculation with estimated lodging and meals": "住宿和餐饮估算预算",
+}
+VARIANT_LABELS = {"relaxed": "方案 A · 舒缓", "rich": "方案 B · 丰富"}
+INTENSITY_LABELS = {"low": "低", "medium": "中", "high": "高"}
 
 
 class DemoLanguageModel:
@@ -110,7 +133,7 @@ def language_model_for_environment():
 
 
 def build_agent() -> TravelAgent:
-    catalog = PlaceCatalog.from_json(ROOT / "data" / "chengdu_places.json")
+    catalog = PlaceCatalog.from_destination_json(ROOT / "data" / "china_places.json")
     return TravelAgent(
         language_model_for_environment(),
         OpenMeteoWeatherClient(),
@@ -151,6 +174,23 @@ def _public_error(message: str) -> None:
     st.caption("请检查必填信息后重试；演示模式会继续使用本地数据。")
 
 
+def _display_source(value: str | None) -> str:
+    if not value:
+        return "未注明来源"
+    return SOURCE_LABELS.get(value, value)
+
+
+def _display_tool(value: str | None) -> str:
+    if not value:
+        return "未知步骤"
+    return TOOL_LABELS.get(value, value)
+
+
+def _place_name(state: dict, place_id: str) -> str:
+    place = state.get("places", {}).get(place_id)
+    return place.name if place is not None else place_id
+
+
 def _render_progress(state: dict) -> None:
     events = {event["tool"] for event in state.get("tool_events", [])}
     mapping = {
@@ -162,7 +202,7 @@ def _render_progress(state: dict) -> None:
         "检查冲突": "validate_plan" in events,
         "生成说明": bool(state.get("explanation")),
     }
-    st.markdown("**Agent 进度**")
+    st.markdown("**智能体进度**")
     cols = st.columns(len(PROGRESS_STAGES))
     for col, stage in zip(cols, PROGRESS_STAGES, strict=True):
         with col:
@@ -170,13 +210,16 @@ def _render_progress(state: dict) -> None:
 
 
 def _render_sources(state: dict) -> None:
-    with st.expander("查看工具来源", expanded=False):
+    with st.expander("查看数据来源", expanded=False):
         sources = state.get("sources", [])
         if not sources:
             st.caption("生成行程后显示天气、地点、路线和预算来源。")
         for source in sources:
             fallback = "（演示/回退）" if source.get("is_fallback") else ""
-            st.caption(f"{source.get('tool')} · {source.get('source')} {fallback}")
+            st.caption(
+                f"{_display_tool(source.get('tool'))} · "
+                f"{_display_source(source.get('source'))} {fallback}"
+            )
 
 
 def _render_budget(candidate) -> None:
@@ -193,7 +236,7 @@ def _render_budget(candidate) -> None:
 
 
 def _render_candidate(candidate, state: dict, index: int) -> None:
-    st.subheader("方案 A · 舒缓" if candidate.variant == "relaxed" else "方案 B · 丰富")
+    st.subheader(VARIANT_LABELS.get(candidate.variant, "旅行方案"))
     _render_budget(candidate)
     for issue in state.get("candidate_issues", {}).get(candidate.id, []):
         (st.error if issue.severity == "error" else st.warning)(issue.message)
@@ -201,11 +244,21 @@ def _render_candidate(candidate, state: dict, index: int) -> None:
         st.warning(warning)
     for day in candidate.days:
         with st.container(border=True):
-            st.markdown(f"**第 {day.day_number} 天 · {day.date.isoformat()}** · 强度 {day.intensity_score}/10")
+            st.markdown(
+                f"**第 {day.day_number} 天 · {day.date.isoformat()}** · "
+                f"强度 {day.intensity_score}/10"
+            )
             for activity in day.activities:
                 locked = activity.locked or activity.place_id in (state.get("request").locked_place_ids if state.get("request") else set())
-                st.markdown(f"**{activity.start_time:%H:%M}–{activity.end_time:%H:%M}** · {activity.place_id} · {'🔒 已锁定' if locked else '可调整'}")
-                st.caption(f"{activity.reason} · ¥{activity.cost_cny:,.0f} · 来源：{activity.source}")
+                st.markdown(
+                    f"**{activity.start_time:%H:%M}–{activity.end_time:%H:%M}** · "
+                    f"{_place_name(state, activity.place_id)} · "
+                    f"{'🔒 已锁定' if locked else '可调整'}"
+                )
+                st.caption(
+                    f"{activity.reason} · ¥{activity.cost_cny:,.0f} · "
+                    f"来源：{_display_source(activity.source)}"
+                )
                 if st.button("解锁此活动" if locked else "锁定此活动", key=f"lock-{index}-{activity.id}"):
                     activity.locked = not locked
                     st.session_state["notice"] = "已更新锁定状态。"
@@ -231,18 +284,18 @@ def main() -> None:
     st.set_page_config(page_title=TITLE, layout="wide", initial_sidebar_state="collapsed")
     _initial_state()
     st.title(TITLE)
-    st.caption("请求 → 分析 → 工具协作 → 反馈循环 · 本地演示工作台")
+    st.caption("请求 → 分析 → 数据协作 → 反馈循环 · 本地演示工作台")
 
     settings = Settings(_env_file=ROOT / ".env")
     has_key = settings.deepseek_api_key is not None and bool(settings.deepseek_api_key.get_secret_value().strip())
     if not has_key:
-        st.warning("配置 DeepSeek API Key 后可启用实时语言模型；当前使用安全的本地演示模式。")
+        st.warning("配置大模型密钥后可启用联网智能分析；当前使用安全的本地演示模式。")
 
     left, right = st.columns([1, 2], gap="large")
     with left:
         st.subheader("提出需求")
-        destination = st.text_input("目的地", "成都")
-        origin = st.text_input("出发地", "上海")
+        destination = st.selectbox("目的地", SUPPORTED_DESTINATIONS, index=SUPPORTED_DESTINATIONS.index("成都"))
+        origin = st.text_input("出发城市", "上海")
         start = st.date_input("出发日期", date(2026, 10, 2))
         days = st.slider("旅行天数", 2, 5, 3)
         travelers = st.number_input("同行人数", 1, 8, 2)
@@ -263,7 +316,7 @@ def main() -> None:
                 st.session_state["agent_state"] = {"status": "error", "warnings": ["行程暂时无法生成，请检查输入后重试。"]}
                 st.session_state["notice"] = None
         st.markdown("**反馈循环**")
-        st.caption("先锁定一个候选方案，再让 Agent 仅重排雨天受影响的室外活动。")
+        st.caption("先锁定一个候选方案，再让智能体仅重排雨天受影响的室外活动。")
         replan = st.button("雨天局部重排", use_container_width=True, disabled=not st.session_state.get("selected"))
         if replan:
             try:
@@ -294,7 +347,14 @@ def main() -> None:
             selected = st.session_state.get("selected")
             if selected and selected.diff:
                 st.markdown("**本次调整**")
-                st.write({"新增": selected.diff.added_activity_ids, "移除": selected.diff.removed_activity_ids, "移动": selected.diff.moved_activity_ids, "预算变化": f"¥{selected.diff.budget_delta_cny:,.0f}"})
+                st.write(
+                    {
+                        "新增": [_place_name(state, value) for value in selected.diff.added_activity_ids],
+                        "移除": [_place_name(state, value) for value in selected.diff.removed_activity_ids],
+                        "移动": [_place_name(state, value) for value in selected.diff.moved_activity_ids],
+                        "预算变化": f"¥{selected.diff.budget_delta_cny:,.0f}",
+                    }
+                )
         else:
             st.info("填写左侧必填信息并点击“生成行程”，右侧将显示候选方案、预算、问题和来源。")
         if state.get("issues"):
