@@ -12,6 +12,13 @@
  border-radius:24px;padding:25px 32px;overflow:hidden;
 }
 .st-key-hero [data-testid="stVerticalBlock"],.st-key-hero {gap:4px!important}
+/* Streamlit subtracts a paragraph margin even for custom blocks without a paragraph. */
+.st-key-hero [data-testid="stMarkdownContainer"],
+[data-testid="stMarkdownContainer"]:has(> :is(.heading,.line,.day,.stop,.steps,.note,.foot)) {
+ margin-bottom:0!important;
+}
+.st-key-hero h1 {line-height:1.2!important}
+.st-key-hero .tagline {display:inline-block;background:#e8f5ecdb;padding:1px 4px;border-radius:5px;margin-left:-4px}
 h1 {color:var(--ink);font-size:2.35rem!important;letter-spacing:.06em;padding:4px 0!important;font-weight:800!important}
 .eyebrow {display:flex;align-items:center;gap:7px;font-size:11px;letter-spacing:.17em;color:#006759;font-weight:800}
 .tagline{font-size:14px;color:#315b56;line-height:1.6}
