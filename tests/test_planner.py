@@ -364,7 +364,7 @@ def test_revision_warns_for_issues_without_existing_targets(complete_request):
 
 def test_local_replan_preserves_locked_activity_and_reports_diff(complete_request):
     catalog = PlaceCatalog(
-        [place("panda", indoor=False), place("museum"), place("new-indoor", tags=["culture"])]
+        [place("panda", indoor=False), place("park", indoor=False), place("new-indoor", tags=["culture"])]
     )
     selected = Itinerary(
         id="selected",
@@ -387,7 +387,7 @@ def test_local_replan_preserves_locked_activity_and_reports_diff(complete_reques
                 date=complete_request.start_date + timedelta(days=2),
                 activities=[
                     activity("panda", locked=True),
-                    activity("museum", 11, 12),
+                    activity("park", 11, 12),
                 ],
                 intensity_score=2,
             ),
@@ -403,8 +403,19 @@ def test_local_replan_preserves_locked_activity_and_reports_diff(complete_reques
     assert updated.activity_by_id("panda") == selected.activity_by_id("panda")
     assert updated.diff is not None
     assert updated.diff.changed_days == [3]
-    assert updated.diff.removed_activity_ids == ["museum"]
+    assert updated.diff.removed_activity_ids == ["park"]
     assert updated.diff.added_activity_ids
+
+
+def test_rain_does_not_replace_an_indoor_visit(complete_request):
+    catalog = PlaceCatalog([place("museum"),place("new-indoor",tags=["culture"])])
+    original = itinerary(complete_request,[activity("museum")])
+    updated = CandidatePlanner(catalog).replan_affected_scope(
+        original,ReplanRequest(reason="rain",affected_days=[1,2,3],require_indoor=True),
+        complete_request,forecast(complete_request,90),
+    )
+    assert updated.days == original.days
+    assert updated.diff.changed_days == []
 
 
 def test_revision_updates_routes_only_within_affected_unlocked_group(complete_request):

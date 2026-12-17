@@ -271,6 +271,7 @@ class CandidatePlanner:
                 for activity in day.activities
                 if activity.id not in locked_activity_ids
                 and not self._protected(activity, scoped_request)
+                and not (change.require_indoor and self.catalog.get(activity.place_id).indoor)
             ]
             if targets:
                 issues.append(

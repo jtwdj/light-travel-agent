@@ -31,7 +31,8 @@ def test_app_renders_without_api_key():
 
     assert not app.exception
     assert app.title[0].value == "轻行智旅"
-    assert app.warning[0].value.startswith("配置大模型密钥")
+    assert any("本地演示" in block.value for block in app.markdown)
+    assert not app.warning
     assert "生成行程" in {button.label for button in app.button}
 
 
@@ -61,15 +62,53 @@ def test_noncore_preference_and_replacement_controls_are_removed():
 
 def test_rain_replan_control_remains_available():
     app = _run_generated_app()
-    assert "雨天局部重排" in {button.label for button in app.button}
+    _button(app, "锁定此安排").click().run(timeout=20)
+    assert not _button(app, "雨天局部重排").disabled
 
 
 def test_alternate_action_switches_selected_candidate():
     app = _run_generated_app()
-    _button(app, "再给一个方案").click()
-    app = app.run(timeout=20)
+    app.button_group[0].set_value(1).run(timeout=20)
+    assert app.session_state["active"] == 1
+    assert app.session_state["selected"] is None
+    _button(app, "锁定此安排").click().run(timeout=20)
     assert app.session_state["selected"].variant == "rich"
     assert app.session_state["notice"]
+
+
+def test_packing_state_survives_rain_and_resets_for_new_trip():
+    app = _run_generated_app()
+    assert not app.checkbox
+    _button(app, "锁定此安排").click().run(timeout=20)
+    assert len(app.checkbox) >= 3
+    app.checkbox[0].check().run(timeout=20)
+    assert app.session_state["packed"] == {"id"}
+    assert any("已装好 1 /" in block.value for block in app.markdown)
+    _button(app, "锁定此活动").click().run(timeout=20)
+    locked = app.session_state["selected"].days[0].activities[0]
+    assert locked.locked
+    _button(app, "雨天局部重排").click().run(timeout=20)
+    assert not app.exception
+    assert app.session_state["selected"].activity_by_id(locked.id) == locked
+    assert app.checkbox[0].value
+    _button(app, "修改出行需求").click().run(timeout=20)
+    app.selectbox[0].select("北京")
+    _button(app, "生成行程").click().run(timeout=20)
+    _button(app, "锁定此安排").click().run(timeout=20)
+    assert not app.exception
+    assert not any(item.value for item in app.checkbox)
+    assert app.session_state["agent_state"]["request"].destination == "北京"
+
+
+def test_complete_then_uncheck_item():
+    app = _run_generated_app()
+    _button(app, "锁定此安排").click().run(timeout=20)
+    for i in range(len(app.checkbox)):
+        app.checkbox[i].check().run(timeout=20)
+    assert app.success
+    app.checkbox[0].uncheck().run(timeout=20)
+    assert not app.success
+    assert len(app.session_state["packed"]) == len(app.checkbox) - 1
 
 
 def test_environment_key_selects_real_language_model(monkeypatch: pytest.MonkeyPatch):
